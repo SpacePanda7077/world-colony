@@ -7,3 +7,9 @@ export const TERRAIN = {
     grassShades: { light: 30, mid: 40, dark: 30 },
     dirtShades: { light: 30, mid: 40, dark: 30 },
 };
+
+// Chance of a tree on each spot, in percent (0 = none, 100 = every spot)
+export const TREES = {
+    grass: { light: 30, mid: 50, dark: 75 },
+    dirt: { light: 0, mid: 0, dark: 3 },
+};

@@ -59,6 +59,8 @@ const EDGES: Cell[][] = [
 type Chunk = { image: GameObjects.Image; key: string };
 
 export class IsoGround {
+    onBuild?: (id: string, cx: number, cy: number) => void;
+    onRemove?: (id: string) => void;
     private noise: FastNoiseLite;
     private chunks = new Map<string, Chunk>();
     private bed: HTMLCanvasElement;
@@ -288,7 +290,7 @@ export class IsoGround {
     }
 
     // -1 for water
-    private landColumn(x: number, y: number) {
+    landColumn(x: number, y: number) {
         if (this.isWater(x, y)) return -1;
 
         const bare = this.patchNoise(x, y) > this.cuts.dirt;
@@ -341,7 +343,7 @@ export class IsoGround {
                     x + width < view.x - margin ||
                     x - width > view.right + margin ||
                     y + height * 2 < view.y - margin ||
-                    y > view.bottom + margin
+                    y > view.bottom + margin + 256
                 )
                     continue;
 
@@ -350,6 +352,7 @@ export class IsoGround {
                 // One new chunk per frame
                 if (!built && !this.chunks.has(id)) {
                     this.chunks.set(id, this.build(cx, cy));
+                    this.onBuild?.(id, cx, cy);
                     built = true;
                 }
             }
@@ -360,6 +363,7 @@ export class IsoGround {
             chunk.image.destroy();
             this.scene.textures.remove(chunk.key);
             this.chunks.delete(id);
+            this.onRemove?.(id);
         }
     }
 

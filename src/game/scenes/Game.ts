@@ -5,6 +5,7 @@ import { PlayerInput } from "../game-objects/playerInput";
 import { Player } from "../game-objects/player/Player";
 import { RapierDebugDrawer } from "../game-objects/utils/Rapier-Debug";
 import { IsoGround } from "../game-objects/pro-gen/iso/ground";
+import { IsoTrees } from "../game-objects/pro-gen/iso/trees";
 import { toScreen, toTile } from "../game-objects/pro-gen/iso/config";
 
 export class Game extends Scene {
@@ -14,6 +15,7 @@ export class Game extends Scene {
     debug: RapierDebugDrawer;
 
     ground: IsoGround;
+    trees: IsoTrees;
 
     constructor() {
         super("Game");
@@ -22,11 +24,14 @@ export class Game extends Scene {
     create() {
         this.world = new World({ x: 0, y: 0 });
         this.debug = new RapierDebugDrawer(this, this.world);
-        this.ground = new IsoGround(this, Math.floor(Math.random() * 1e9));
+        const seed = Math.floor(Math.random() * 1e9);
+        this.ground = new IsoGround(this, seed);
 
         const tile = this.ground.findSpawn();
         const spawn = toScreen(tile.x, tile.y);
         this.player = new Player(this, this.world, spawn.x, spawn.y - 16);
+
+        this.trees = new IsoTrees(this, this.world, this.ground, seed, tile);
 
         this.playerInput = new PlayerInput(this);
 
@@ -50,6 +55,7 @@ export class Game extends Scene {
         this.player.sync();
 
         this.ground.update();
+        this.trees.update(this.player.body);
         this.debug.update();
     }
 }

@@ -43,11 +43,11 @@ export class Player {
             .setSize(WIDTH, height)
             .setOrigin(0.5, 0.5)
             .setPosition(pos.x, bottom - height / 2)
-            .setDepth(bottom);
+            .setDepth(pos.y + 16); // y-sort by the feet collider
 
         this.ripple
             .setPosition(pos.x, bottom)
-            .setDepth(bottom + 1)
+            .setDepth(pos.y + 17)
             .setVisible(this.sunk > 2);
     }
 }
