@@ -3,10 +3,58 @@ import FastNoiseLite from "fastnoise-lite";
 import { CHUNK, SCALE, TILE_W, TILE_H, toScreen, toTile } from "./config";
 import { TERRAIN } from "./terrain";
 
-// Position in tileset.png: column 0-2 dirt, 3-5 grass (light to dark)
-const column = (i: number) => 32 + 32 * i;
-const FULL_Y = 209; // full blocks, 32px tall
-const FLAT_Y = 161; // flat diamonds, 16px tall
+// Land shades, lowest first: 0-2 dirt, 3-5 grass (light to dark).
+// A higher shade draws its edge over a lower one.
+
+// tileset.png holds groups of 3x4 tiles. Each group is one shade (the key)
+// drawn with edges showing the shade below it
+const GROUP: Record<number, number> = { 1: 0, 2: 1, 3: 2, 5: 3 };
+// Shades with no art of their own borrow a group and swap its colours
+const RECOLOR: Record<number, { from: number; colors: string[] }> = {
+    0: { from: 1, colors: ["#da8f49", "#b87638", "#97602e"] }, // top, left, right
+    4: { from: 5, colors: ["#71ac51", "#5e9242", "#466d31"] },
+};
+
+type Cell = [row: number, col: number];
+const PLAIN: Cell = [3, 1];
+const INNER_BOTTOM: Cell = [3, 2]; // only the tile diagonally below is lower
+
+// Which sides of the top face touch a lower tile
+const TOP_LEFT = 1;
+const TOP_RIGHT = 2;
+const BOTTOM_RIGHT = 4;
+const BOTTOM_LEFT = 8;
+
+const tl: Cell = [0, 0];
+const tr: Cell = [0, 2];
+const bl: Cell = [2, 0];
+const br: Cell = [2, 2];
+const top: Cell = [0, 1];
+const left: Cell = [1, 0];
+const right: Cell = [1, 2];
+const bottom: Cell = [1, 1];
+
+// Tiles to layer for each combination of sides (the index is the sum).
+// Three or four lower sides have no art, and layering leaves only stray
+// shadow lines, so those tiles stay plain
+const EDGES: Cell[][] = [
+    [], // none
+    [tl],
+    [tr],
+    [top], // tl + tr
+    [br],
+    [tl, br],
+    [right], // tr + br
+    [], // tl + tr + br
+    [bl],
+    [left], // tl + bl
+    [tr, bl],
+    [], // tl + tr + bl
+    [bottom], // br + bl
+    [], // tl + br + bl
+    [], // tr + br + bl
+    [], // all four
+];
 
 type Chunk = { image: GameObjects.Image; key: string };
 
@@ -15,10 +63,11 @@ export class IsoGround {
     private chunks = new Map<string, Chunk>();
     private bed: HTMLCanvasElement;
     private water: HTMLCanvasElement;
+    private blocks: HTMLCanvasElement[];
+    private edges = new Map<string, HTMLCanvasElement>();
 
     private cuts: {
         water: number;
-        path: number;
         dirt: number;
         grass: [number, number];
         soil: [number, number];
@@ -31,6 +80,7 @@ export class IsoGround {
         this.noise = new FastNoiseLite(seed);
         this.noise.SetNoiseType(FastNoiseLite.NoiseType.Perlin);
         this.noise.SetFrequency(0.04);
+        this.blocks = [0, 1, 2, 3, 4, 5].map((shade) => this.block(shade));
         this.bed = this.diamond("#2a7fa8");
         this.water = this.diamond("rgba(66, 193, 236, 0.5)");
         this.getCuts();
@@ -51,11 +101,10 @@ export class IsoGround {
         };
 
         const height = sample((x, y) => this.noise.GetNoise(x, y));
-        const trail = sample((x, y) => Math.abs(this.pathNoise(x, y)));
         const patch = sample((x, y) => this.patchNoise(x, y));
         const shade = sample((x, y) => this.shadeNoise(x, y));
 
-        const { water, dirt, paths, grassShades, dirtShades } = TERRAIN;
+        const { water, dirt, grassShades, dirtShades } = TERRAIN;
         const land = 100 - water;
         const shades = (s: {
             light: number;
@@ -64,8 +113,7 @@ export class IsoGround {
 
         this.cuts = {
             water: height(water),
-            path: trail((paths / land) * 100),
-            dirt: patch(100 - (dirt / (land - paths)) * 100),
+            dirt: patch(100 - (dirt / land) * 100),
             grass: shades(grassShades),
             soil: shades(dirtShades),
         };
@@ -77,31 +125,154 @@ export class IsoGround {
             .getSourceImage() as HTMLImageElement;
     }
 
-    // A flat tile shape filled with one colour
-    private diamond(color: string) {
+    // The 32x32 pixels of one tile in the tileset
+    private cell(group: number, [row, col]: Cell) {
         const canvas = document.createElement("canvas");
         canvas.width = TILE_W;
-        canvas.height = TILE_H;
-        const ctx = canvas.getContext("2d")!;
+        canvas.height = 32;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
         ctx.drawImage(
             this.source,
-            column(0),
-            FLAT_Y,
+            32 + 128 * group + 32 * col,
+            2 + 32 * row,
             TILE_W,
-            TILE_H,
+            32,
             0,
             0,
             TILE_W,
-            TILE_H,
+            32,
         );
-        ctx.globalCompositeOperation = "source-in";
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, TILE_W, TILE_H);
+        return ctx.getImageData(0, 0, TILE_W, 32);
+    }
+
+    private colorAt(image: ImageData, x: number, y: number) {
+        const [r, g, b] = image.data.slice((y * TILE_W + x) * 4);
+        return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+    }
+
+    // A new canvas with each pixel painted by `color` (null leaves it empty)
+    private paint(height: number, color: (i: number) => string | null) {
+        const canvas = document.createElement("canvas");
+        canvas.width = TILE_W;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d")!;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < TILE_W; x++) {
+                const fill = color((y * TILE_W + x) * 4);
+                if (!fill) continue;
+                ctx.fillStyle = fill;
+                ctx.fillRect(x, y, 1, 1);
+            }
+        }
         return canvas;
     }
 
-    private pathNoise(x: number, y: number) {
-        return this.noise.GetNoise(x + 500, y + 500);
+    // The plain block of one shade
+    private block(shade: number) {
+        const swap = RECOLOR[shade];
+        const art = this.cell(GROUP[swap ? swap.from : shade], PLAIN);
+        // Top, left side and right side of the art
+        const faces = [
+            this.colorAt(art, 16, 8),
+            this.colorAt(art, 8, 22),
+            this.colorAt(art, 24, 22),
+        ];
+
+        return this.paint(32, (i) => {
+            if (art.data[i + 3] === 0) return null;
+            const x = (i / 4) % TILE_W;
+            const y = Math.floor(i / 4 / TILE_W);
+            const color = this.colorAt(art, x, y);
+            return swap ? swap.colors[faces.indexOf(color)] : color;
+        });
+    }
+
+    // A flat tile shape filled with one colour
+    private diamond(color: string) {
+        const art = this.cell(0, PLAIN);
+        const middle = this.colorAt(art, 16, 8);
+        // The top face is every pixel matching the one in its middle
+        return this.paint(TILE_H, (i) =>
+            this.colorAt(art, (i / 4) % TILE_W, Math.floor(i / 4 / TILE_W)) ===
+                middle && art.data[i + 3] > 0
+                ? color
+                : null,
+        );
+    }
+
+    // The edge from one tile of the art, showing the `lower` shade
+    private edge(shade: number, lower: number, cell: Cell) {
+        const key = `${shade}:${lower}:${cell}`;
+        let piece = this.edges.get(key);
+        if (piece) return piece;
+
+        const group = GROUP[RECOLOR[shade]?.from ?? shade];
+        const art = this.cell(group, cell);
+        const plain = this.cell(group, PLAIN);
+        const artOwn = this.colorAt(plain, 16, 8);
+        const artLower = this.colorAt(this.cell(group, top), 16, 4);
+        const own = this.colorAt(this.blockData(shade), 16, 8);
+        const other = this.colorAt(this.blockData(lower), 16, 8);
+        const rgb = (hex: string) =>
+            [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+
+        piece = this.paint(TILE_H, (i) => {
+            const x = (i / 4) % TILE_W;
+            const y = Math.floor(i / 4 / TILE_W);
+            // Only the top face changes
+            if (this.colorAt(plain, x, y) !== artOwn || !art.data[i + 3]) {
+                return null;
+            }
+            const color = this.colorAt(art, x, y);
+            if (color === artOwn) return null;
+            if (color === artLower) return other;
+            // Anything else is the shadow lip: darken our own colour the same
+            const [a, base, mine] = [rgb(color), rgb(artOwn), rgb(own)];
+            const mixed = mine.map((v, c) => Math.round((v * a[c]) / base[c]));
+            return `rgb(${mixed.join(", ")})`;
+        });
+        this.edges.set(key, piece);
+        return piece;
+    }
+
+    private blockData(shade: number) {
+        return this.blocks[shade]
+            .getContext("2d")!
+            .getImageData(0, 0, TILE_W, 32);
+    }
+
+    // Draw one land tile with its edges
+    private drawLand(
+        ctx: CanvasRenderingContext2D,
+        tx: number,
+        ty: number,
+        shade: number,
+        x: number,
+        y: number,
+    ) {
+        ctx.drawImage(this.blocks[shade], x, y);
+
+        // Water counts as -1 and gets no edge
+        const below = (dx: number, dy: number) => {
+            const n = this.landColumn(tx + dx, ty + dy);
+            return n >= 0 && n < shade ? n : -1;
+        };
+        const sides = [below(-1, 0), below(0, -1), below(1, 0), below(0, 1)];
+        const mask =
+            (sides[0] >= 0 ? TOP_LEFT : 0) +
+            (sides[1] >= 0 ? TOP_RIGHT : 0) +
+            (sides[2] >= 0 ? BOTTOM_RIGHT : 0) +
+            (sides[3] >= 0 ? BOTTOM_LEFT : 0);
+
+        const lower = Math.max(...sides);
+        for (const cell of EDGES[mask]) {
+            ctx.drawImage(this.edge(shade, lower, cell), x, y);
+        }
+
+        const corner = below(1, 1);
+        if (corner >= 0 && !(mask & (BOTTOM_RIGHT | BOTTOM_LEFT))) {
+            ctx.drawImage(this.edge(shade, corner, INNER_BOTTOM), x, y);
+        }
     }
 
     private patchNoise(x: number, y: number) {
@@ -116,10 +287,11 @@ export class IsoGround {
         return this.noise.GetNoise(x, y) < this.cuts.water;
     }
 
+    // -1 for water
     private landColumn(x: number, y: number) {
-        const bare =
-            Math.abs(this.pathNoise(x, y)) < this.cuts.path ||
-            this.patchNoise(x, y) > this.cuts.dirt;
+        if (this.isWater(x, y)) return -1;
+
+        const bare = this.patchNoise(x, y) > this.cuts.dirt;
 
         const [low, high] = bare ? this.cuts.soil : this.cuts.grass;
         const value = this.shadeNoise(x, y);
@@ -208,21 +380,12 @@ export class IsoGround {
                 const x = (i - j + CHUNK - 1) * (TILE_W / 2);
                 const y = (i + j) * (TILE_H / 2);
 
-                if (this.isWater(tx, ty)) {
+                const col = this.landColumn(tx, ty);
+                if (col < 0) {
                     ctx.drawImage(this.bed, x, y + 16);
                     ctx.drawImage(this.water, x, y + 8);
                 } else {
-                    ctx.drawImage(
-                        this.source,
-                        column(this.landColumn(tx, ty)),
-                        FULL_Y,
-                        TILE_W,
-                        32,
-                        x,
-                        y,
-                        TILE_W,
-                        32,
-                    );
+                    this.drawLand(ctx, tx, ty, col, x, y);
                 }
             }
         }

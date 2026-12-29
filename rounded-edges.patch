@@ -1,0 +1,370 @@
+diff --git a/public/assets/tileset/grass/tileset.png b/public/assets/tileset/grass/tileset.png
+index 621d6f73ff62cc3e6fed0f2f4f413405113888c7..0cbe48d07ec02f46e066a06416229ae5c82166ac 100644
+GIT binary patch
+literal 6879
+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
+Z!8~6CwCg?CcoqNvcDwD{Rk9<H{y$5D9eDr%
+
+literal 6117
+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
+DMRM=;
+
+diff --git a/src/game/game-objects/pro-gen/iso/ground.ts b/src/game/game-objects/pro-gen/iso/ground.ts
+index 353e20b..852f55f 100644
+--- a/src/game/game-objects/pro-gen/iso/ground.ts
++++ b/src/game/game-objects/pro-gen/iso/ground.ts
+@@ -5,8 +5,11 @@ import { TERRAIN } from "./terrain";
+ 
+ // Position in tileset.png: column 0-2 dirt, 3-5 grass (light to dark)
+ const column = (i: number) => 32 + 32 * i;
+-const FULL_Y = 209; // full blocks, 32px tall
+-const FLAT_Y = 161; // flat diamonds, 16px tall
++const FULL_Y = 145; // full blocks, 32px tall
++// Rows with one rounded corner on the top face
++const CORNER_Y = { left: 81, right: 113 };
++
++type Side = keyof typeof CORNER_Y;
+ 
+ type Chunk = { image: GameObjects.Image; key: string };
+ 
+@@ -15,6 +18,7 @@ export class IsoGround {
+     private chunks = new Map<string, Chunk>();
+     private bed: HTMLCanvasElement;
+     private water: HTMLCanvasElement;
++    private corners = new Map<string, HTMLCanvasElement>();
+ 
+     private cuts: {
+         water: number;
+@@ -74,16 +78,16 @@ export class IsoGround {
+             .getSourceImage() as HTMLImageElement;
+     }
+ 
+-    // A flat tile shape filled with one colour
+-    private diamond(color: string) {
++    // The pixels of one 32x16 tile top in the tileset
++    private top(col: number, y: number) {
+         const canvas = document.createElement("canvas");
+         canvas.width = TILE_W;
+         canvas.height = TILE_H;
+-        const ctx = canvas.getContext("2d")!;
++        const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+         ctx.drawImage(
+             this.source,
+-            column(0),
+-            FLAT_Y,
++            column(col),
++            y,
+             TILE_W,
+             TILE_H,
+             0,
+@@ -91,12 +95,65 @@ export class IsoGround {
+             TILE_W,
+             TILE_H,
+         );
++        return ctx.getImageData(0, 0, TILE_W, TILE_H);
++    }
++
++    // Keep the pixels that pass the test and paint them one colour
++    private shape(color: string, keep: (i: number) => boolean) {
++        const canvas = document.createElement("canvas");
++        canvas.width = TILE_W;
++        canvas.height = TILE_H;
++        const ctx = canvas.getContext("2d")!;
++        for (let y = 0; y < TILE_H; y++) {
++            for (let x = 0; x < TILE_W; x++) {
++                if (keep((y * TILE_W + x) * 4)) {
++                    ctx.fillRect(x, y, 1, 1);
++                }
++            }
++        }
+         ctx.globalCompositeOperation = "source-in";
+         ctx.fillStyle = color;
+         ctx.fillRect(0, 0, TILE_W, TILE_H);
+         return canvas;
+     }
+ 
++    // A flat tile shape filled with one colour
++    private diamond(color: string) {
++        const { data } = this.top(0, FULL_Y);
++        const middle = (8 * TILE_W + 16) * 4;
++        // The top face is every pixel matching the one in its middle
++        return this.shape(color, (i) =>
++            [0, 1, 2, 3].every((c) => data[i + c] === data[middle + c]),
++        );
++    }
++
++    // The rounded corner from the tileset, in the colour of another tile
++    private corner(side: Side, col: number) {
++        const key = `${side}:${col}`;
++        let piece = this.corners.get(key);
++        if (!piece) {
++            // The corner is where the art differs from the plain block
++            const art = this.top(4, CORNER_Y[side]).data;
++            const plain = this.top(4, FULL_Y).data;
++            const [r, g, b] = this.top(col, FULL_Y).data.slice(
++                (8 * TILE_W + 16) * 4,
++            );
++            piece = this.shape(`rgb(${r}, ${g}, ${b})`, (i) =>
++                [0, 1, 2].some((c) => art[i + c] !== plain[i + c]),
++            );
++            this.corners.set(key, piece);
++        }
++        return piece;
++    }
++
++    // Which tile a corner should show, given the two neighbours beside it.
++    // Like the art, a tile only rounds into tiles to its left in the tileset:
++    // rounding both ways makes a sawtooth edge
++    private rounding(col: number, a: number, b: number) {
++        if (a < 0 || b < 0) return null; // water
++        return a < col && b < col ? Math.max(a, b) : null;
++    }
++
+     private patchNoise(x: number, y: number) {
+         return this.noise.GetNoise(x - 700, y - 700);
+     }
+@@ -109,7 +166,10 @@ export class IsoGround {
+         return this.noise.GetNoise(x, y) < this.cuts.water;
+     }
+ 
++    // -1 for water
+     private landColumn(x: number, y: number) {
++        if (this.isWater(x, y)) return -1;
++
+         const bare = this.patchNoise(x, y) > this.cuts.dirt;
+ 
+         const [low, high] = bare ? this.cuts.soil : this.cuts.grass;
+@@ -199,13 +259,14 @@ export class IsoGround {
+                 const x = (i - j + CHUNK - 1) * (TILE_W / 2);
+                 const y = (i + j) * (TILE_H / 2);
+ 
+-                if (this.isWater(tx, ty)) {
++                const col = this.landColumn(tx, ty);
++                if (col < 0) {
+                     ctx.drawImage(this.bed, x, y + 16);
+                     ctx.drawImage(this.water, x, y + 8);
+                 } else {
+                     ctx.drawImage(
+                         this.source,
+-                        column(this.landColumn(tx, ty)),
++                        column(col),
+                         FULL_Y,
+                         TILE_W,
+                         32,
+@@ -214,6 +275,23 @@ export class IsoGround {
+                         TILE_W,
+                         32,
+                     );
++
++                    const left = this.rounding(
++                        col,
++                        this.landColumn(tx - 1, ty),
++                        this.landColumn(tx, ty + 1),
++                    );
++                    const right = this.rounding(
++                        col,
++                        this.landColumn(tx + 1, ty),
++                        this.landColumn(tx, ty - 1),
++                    );
++                    if (left !== null) {
++                        ctx.drawImage(this.corner("left", left), x, y);
++                    }
++                    if (right !== null) {
++                        ctx.drawImage(this.corner("right", right), x, y);
++                    }
+                 }
+             }
+         }
