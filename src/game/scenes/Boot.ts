@@ -9,8 +9,18 @@ export class Boot extends Scene {
 
     preload() {
         this.load.setPath("assets");
+        this.load.atlas(
+            "buildings",
+            "buildings/buildings.png",
+            "buildings/buildings.json",
+        );
         this.load.image("iso-grass", "tileset/grass/tileset.png");
+        this.load.image("iso-edges", "tileset/grass/edges.png");
         this.load.image("trees", "tileset/grass/trees.png");
+        this.load.image("bush", "tileset/grass/bush.png");
+        this.load.image("tufts", "tileset/grass/tufts.png");
+        this.load.image("mossy-rock", "tileset/grass/rocks/mossy_rock.png");
+        this.load.image("brown-rock", "tileset/grass/rocks/brown_rock.png");
     }
 
     create() {

@@ -3,18 +3,16 @@ import FastNoiseLite from "fastnoise-lite";
 import { CHUNK, SCALE, TILE_W, TILE_H, toScreen, toTile } from "./config";
 import { TERRAIN } from "./terrain";
 
-// Land shades, lowest first: 0-2 dirt, 3-5 grass (light to dark).
-// A higher shade draws its edge over a lower one.
+// Land, lowest first: 0-2 is bare dirt, 3-5 is dirt with grass on it, each
+// light to dark. A darker dirt draws its edge over a lighter one.
 
-// tileset.png holds groups of 3x4 tiles. Each group is one shade (the key)
-// drawn with edges showing the shade below it
-const GROUP: Record<number, number> = { 1: 0, 2: 1, 3: 2, 5: 3 };
-// Shades with no art of their own borrow a group and swap its colours
-const RECOLOR: Record<number, { from: number; colors: string[] }> = {
-    0: { from: 1, colors: ["#da8f49", "#b87638", "#97602e"] }, // top, left, right
-    4: { from: 5, colors: ["#71ac51", "#5e9242", "#466d31"] },
-};
+// tileset.png: three dirt blocks, each with its grass above it
+const BLOCK_Y = 81;
+const GRASS_Y = 49;
+const GRASS_RISE = 16; // how far grass sticks up above its tile
 
+// edges.png only gives the edge shapes, which are recoloured to match. It
+// holds groups of 3x4 tiles
 type Cell = [row: number, col: number];
 const PLAIN: Cell = [3, 1];
 const INNER_BOTTOM: Cell = [3, 2]; // only the tile diagonally below is lower
@@ -56,16 +54,38 @@ const EDGES: Cell[][] = [
     [], // all four
 ];
 
-type Chunk = { image: GameObjects.Image; key: string };
+const BUDGET = 4; // ms per frame spent making chunks
+const AHEAD = 384; // pixels past the screen that chunks are made
+const JUMP = 600; // camera movement in one frame that counts as teleporting
+
+type Chunk = {
+    cx: number;
+    cy: number;
+    key: string;
+    image?: GameObjects.Image;
+    top?: GameObjects.Image; // the layer for paving
+    job?: Generator<void, void>; // still being made
+};
 
 export class IsoGround {
-    onBuild?: (id: string, cx: number, cy: number) => void;
-    onRemove?: (id: string) => void;
+    onBuild: ((id: string, cx: number, cy: number) => void)[] = [];
+    onRemove: ((id: string) => void)[] = [];
+    // True where something is built, or within `margin` tiles of it
+    cleared = (_x: number, _y: number, _margin: number) => false;
+    // Draws anything that lies flat on a land tile, such as paving
+    // It gets its own layer over all the ground, made only if asked for
+    overlay = (
+        _layer: () => CanvasRenderingContext2D,
+        _tx: number,
+        _ty: number,
+        _x: number,
+        _y: number,
+    ) => {};
     private noise: FastNoiseLite;
     private chunks = new Map<string, Chunk>();
-    private bed: HTMLCanvasElement;
-    private water: HTMLCanvasElement;
-    private blocks: HTMLCanvasElement[];
+    private last = { x: Infinity, y: Infinity }; // camera, last frame
+    // Land colours already worked out, as they are asked for over and over
+    private columns = new Map<string, number>();
     private edges = new Map<string, HTMLCanvasElement>();
 
     private cuts: {
@@ -82,9 +102,6 @@ export class IsoGround {
         this.noise = new FastNoiseLite(seed);
         this.noise.SetNoiseType(FastNoiseLite.NoiseType.Perlin);
         this.noise.SetFrequency(0.04);
-        this.blocks = [0, 1, 2, 3, 4, 5].map((shade) => this.block(shade));
-        this.bed = this.diamond("#2a7fa8");
-        this.water = this.diamond("rgba(66, 193, 236, 0.5)");
         this.getCuts();
     }
 
@@ -121,20 +138,20 @@ export class IsoGround {
         };
     }
 
-    private get source() {
+    private image(key: string) {
         return this.scene.textures
-            .get("iso-grass")
+            .get(key)
             .getSourceImage() as HTMLImageElement;
     }
 
-    // The 32x32 pixels of one tile in the tileset
+    // The 32x32 pixels of one tile in edges.png
     private cell(group: number, [row, col]: Cell) {
         const canvas = document.createElement("canvas");
         canvas.width = TILE_W;
         canvas.height = 32;
         const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
         ctx.drawImage(
-            this.source,
+            this.image("iso-edges"),
             32 + 128 * group + 32 * col,
             2 + 32 * row,
             TILE_W,
@@ -147,117 +164,83 @@ export class IsoGround {
         return ctx.getImageData(0, 0, TILE_W, 32);
     }
 
-    private colorAt(image: ImageData, x: number, y: number) {
-        const [r, g, b] = image.data.slice((y * TILE_W + x) * 4);
-        return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
-    }
-
-    // A new canvas with each pixel painted by `color` (null leaves it empty)
-    private paint(height: number, color: (i: number) => string | null) {
+    // The top colour of one of the dirt blocks
+    private dirtColor(shade: number) {
         const canvas = document.createElement("canvas");
-        canvas.width = TILE_W;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d")!;
-        for (let y = 0; y < height; y++) {
-            for (let x = 0; x < TILE_W; x++) {
-                const fill = color((y * TILE_W + x) * 4);
-                if (!fill) continue;
-                ctx.fillStyle = fill;
-                ctx.fillRect(x, y, 1, 1);
-            }
-        }
-        return canvas;
-    }
-
-    // The plain block of one shade
-    private block(shade: number) {
-        const swap = RECOLOR[shade];
-        const art = this.cell(GROUP[swap ? swap.from : shade], PLAIN);
-        // Top, left side and right side of the art
-        const faces = [
-            this.colorAt(art, 16, 8),
-            this.colorAt(art, 8, 22),
-            this.colorAt(art, 24, 22),
-        ];
-
-        return this.paint(32, (i) => {
-            if (art.data[i + 3] === 0) return null;
-            const x = (i / 4) % TILE_W;
-            const y = Math.floor(i / 4 / TILE_W);
-            const color = this.colorAt(art, x, y);
-            return swap ? swap.colors[faces.indexOf(color)] : color;
-        });
-    }
-
-    // A flat tile shape filled with one colour
-    private diamond(color: string) {
-        const art = this.cell(0, PLAIN);
-        const middle = this.colorAt(art, 16, 8);
-        // The top face is every pixel matching the one in its middle
-        return this.paint(TILE_H, (i) =>
-            this.colorAt(art, (i / 4) % TILE_W, Math.floor(i / 4 / TILE_W)) ===
-                middle && art.data[i + 3] > 0
-                ? color
-                : null,
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+        const x = 64 + TILE_W * shade + 16;
+        ctx.drawImage(
+            this.image("iso-grass"),
+            x,
+            BLOCK_Y + 8,
+            1,
+            1,
+            0,
+            0,
+            1,
+            1,
         );
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        return `rgb(${r}, ${g}, ${b})`;
     }
 
-    // The edge from one tile of the art, showing the `lower` shade
+    // The edge shape from one tile of the art, in the `lower` dirt colour
     private edge(shade: number, lower: number, cell: Cell) {
         const key = `${shade}:${lower}:${cell}`;
         let piece = this.edges.get(key);
         if (piece) return piece;
 
-        const group = GROUP[RECOLOR[shade]?.from ?? shade];
-        const art = this.cell(group, cell);
-        const plain = this.cell(group, PLAIN);
-        const artOwn = this.colorAt(plain, 16, 8);
-        const artLower = this.colorAt(this.cell(group, top), 16, 4);
-        const own = this.colorAt(this.blockData(shade), 16, 8);
-        const other = this.colorAt(this.blockData(lower), 16, 8);
-        const rgb = (hex: string) =>
-            [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+        const group = shade - 1;
+        const art = this.cell(group, cell).data;
+        const plain = this.cell(group, PLAIN).data;
+        // A pixel that is certainly the lower colour in the art
+        const sample = this.cell(group, top).data;
+        const at = (4 * TILE_W + 16) * 4;
+        const middle = (8 * TILE_W + 16) * 4;
+        const same = (
+            a: Uint8ClampedArray,
+            i: number,
+            b: Uint8ClampedArray,
+            j: number,
+        ) => [0, 1, 2, 3].every((c) => a[i + c] === b[j + c]);
 
-        piece = this.paint(TILE_H, (i) => {
-            const x = (i / 4) % TILE_W;
-            const y = Math.floor(i / 4 / TILE_W);
-            // Only the top face changes
-            if (this.colorAt(plain, x, y) !== artOwn || !art.data[i + 3]) {
-                return null;
+        piece = document.createElement("canvas");
+        piece.width = TILE_W;
+        piece.height = TILE_H;
+        const ctx = piece.getContext("2d")!;
+        ctx.fillStyle = this.dirtColor(lower);
+        for (let y = 0; y < TILE_H; y++) {
+            for (let x = 0; x < TILE_W; x++) {
+                const i = (y * TILE_W + x) * 4;
+                // Only the top face changes
+                if (same(plain, i, plain, middle) && same(art, i, sample, at)) {
+                    ctx.fillRect(x, y, 1, 1);
+                }
             }
-            const color = this.colorAt(art, x, y);
-            if (color === artOwn) return null;
-            if (color === artLower) return other;
-            // Anything else is the shadow lip: darken our own colour the same
-            const [a, base, mine] = [rgb(color), rgb(artOwn), rgb(own)];
-            const mixed = mine.map((v, c) => Math.round((v * a[c]) / base[c]));
-            return `rgb(${mixed.join(", ")})`;
-        });
+        }
         this.edges.set(key, piece);
         return piece;
     }
 
-    private blockData(shade: number) {
-        return this.blocks[shade]
-            .getContext("2d")!
-            .getImageData(0, 0, TILE_W, 32);
-    }
-
-    // Draw one land tile with its edges
+    // Draw one land tile: dirt, its edges, then any grass
     private drawLand(
         ctx: CanvasRenderingContext2D,
         tx: number,
         ty: number,
-        shade: number,
+        column: number,
         x: number,
         y: number,
     ) {
-        ctx.drawImage(this.blocks[shade], x, y);
+        const shade = column % 3;
+        const sheet = this.image("iso-grass");
+        const from = 64 + TILE_W * shade;
+        ctx.drawImage(sheet, from, BLOCK_Y, TILE_W, 32, x, y, TILE_W, 32);
 
         // Water counts as -1 and gets no edge
         const below = (dx: number, dy: number) => {
             const n = this.landColumn(tx + dx, ty + dy);
-            return n >= 0 && n < shade ? n : -1;
+            return n >= 0 && n % 3 < shade ? n % 3 : -1;
         };
         const sides = [below(-1, 0), below(0, -1), below(1, 0), below(0, 1)];
         const mask =
@@ -275,6 +258,40 @@ export class IsoGround {
         if (corner >= 0 && !(mask & (BOTTOM_RIGHT | BOTTOM_LEFT))) {
             ctx.drawImage(this.edge(shade, corner, INNER_BOTTOM), x, y);
         }
+
+        if (column >= 3) this.drawGrass(ctx, tx, ty, from, x, y);
+    }
+
+    // Mirrored and nudged differently on each tile, so no grid shows
+    private drawGrass(
+        ctx: CanvasRenderingContext2D,
+        tx: number,
+        ty: number,
+        from: number,
+        x: number,
+        y: number,
+    ) {
+        let n = Math.imul(tx, 374761393) ^ Math.imul(ty, 668265263);
+        n = Math.imul(n ^ (n >>> 13), 1103515245) >>> 8;
+        const flip = n & 1 ? -1 : 1;
+        const nudgeX = ((n >> 1) % 7) - 3; // -3 to 3 art pixels
+        const nudgeY = ((n >> 5) % 5) - 2; // -2 to 2
+
+        ctx.save();
+        ctx.translate(x + TILE_W / 2 + nudgeX, y - GRASS_RISE + nudgeY);
+        ctx.scale(flip, 1);
+        ctx.drawImage(
+            this.image("iso-grass"),
+            from,
+            GRASS_Y,
+            TILE_W,
+            32,
+            -TILE_W / 2,
+            0,
+            TILE_W,
+            32,
+        );
+        ctx.restore();
     }
 
     private patchNoise(x: number, y: number) {
@@ -291,6 +308,17 @@ export class IsoGround {
 
     // -1 for water
     landColumn(x: number, y: number) {
+        const id = `${x},${y}`;
+        let column = this.columns.get(id);
+        if (column === undefined) {
+            if (this.columns.size > 60_000) this.columns.clear();
+            column = this.findColumn(x, y);
+            this.columns.set(id, column);
+        }
+        return column;
+    }
+
+    private findColumn(x: number, y: number) {
         if (this.isWater(x, y)) return -1;
 
         const bare = this.patchNoise(x, y) > this.cuts.dirt;
@@ -313,14 +341,35 @@ export class IsoGround {
         return { x: x + 0.5, y: 0.5 };
     }
 
-    // Call every frame
+    // Call every frame. New chunks are made a little at a time, so no single
+    // frame has to do a whole one
     update() {
         const view = this.scene.cameras.main.worldView;
+        // At the start, or after a jump, there is nothing to show yet
+        const jumped =
+            Math.hypot(view.centerX - this.last.x, view.centerY - this.last.y) >
+            JUMP;
+        this.last = { x: view.centerX, y: view.centerY };
+
+        for (const [id, chunk] of this.chunks) {
+            // Kept a while longer than it takes to ask for one
+            if (this.within(chunk.cx, chunk.cy, AHEAD + 300)) continue;
+            chunk.image?.destroy();
+            chunk.top?.destroy();
+            for (const key of [chunk.key, `${chunk.key}:top`]) {
+                if (this.scene.textures.exists(key)) {
+                    this.scene.textures.remove(key);
+                }
+            }
+            this.chunks.delete(id);
+            this.onRemove.forEach((remove) => remove(id));
+        }
+
         const corners = [
-            toTile(view.x, view.y),
-            toTile(view.right, view.y),
-            toTile(view.x, view.bottom),
-            toTile(view.right, view.bottom),
+            toTile(view.x - AHEAD, view.y - AHEAD),
+            toTile(view.right + AHEAD, view.y - AHEAD),
+            toTile(view.x - AHEAD, view.bottom + AHEAD),
+            toTile(view.right + AHEAD, view.bottom + AHEAD),
         ];
         const range = (values: number[]) => [
             Math.floor(Math.min(...values) / CHUNK),
@@ -328,83 +377,108 @@ export class IsoGround {
         ];
         const [minX, maxX] = range(corners.map((c) => c.x));
         const [minY, maxY] = range(corners.map((c) => c.y));
-
-        const wanted = new Set<string>();
-        const width = CHUNK * (TILE_W / 2) * SCALE;
-        const height = CHUNK * (TILE_H / 2) * SCALE;
-        const margin = 128;
-        let built = false;
-
         for (let cy = minY; cy <= maxY; cy++) {
             for (let cx = minX; cx <= maxX; cx++) {
-                const { x, y } = toScreen(cx * CHUNK, cy * CHUNK);
-                // Skip chunks that are off screen
-                if (
-                    x + width < view.x - margin ||
-                    x - width > view.right + margin ||
-                    y + height * 2 < view.y - margin ||
-                    y > view.bottom + margin + 256
-                )
-                    continue;
-
                 const id = `${cx},${cy}`;
-                wanted.add(id);
-                // One new chunk per frame
-                if (!built && !this.chunks.has(id)) {
-                    this.chunks.set(id, this.build(cx, cy));
-                    this.onBuild?.(id, cx, cy);
-                    built = true;
+                if (this.chunks.has(id) || !this.within(cx, cy, AHEAD)) {
+                    continue;
                 }
+                const chunk: Chunk = { cx, cy, key: `iso-chunk:${id}` };
+                chunk.job = this.build(id, chunk);
+                this.chunks.set(id, chunk);
             }
         }
 
-        for (const [id, chunk] of this.chunks) {
-            if (wanted.has(id)) continue;
-            chunk.image.destroy();
-            this.scene.textures.remove(chunk.key);
-            this.chunks.delete(id);
-            this.onRemove?.(id);
+        // Nearest first
+        const middle = toTile(view.centerX, view.centerY);
+        const distance = (c: Chunk) =>
+            Math.hypot(
+                (c.cx + 0.5) * CHUNK - middle.x,
+                (c.cy + 0.5) * CHUNK - middle.y,
+            );
+        const waiting = [...this.chunks.values()]
+            .filter((chunk) => chunk.job)
+            .sort((a, b) => distance(a) - distance(b));
+
+        const until = jumped ? Infinity : performance.now() + BUDGET;
+        for (const chunk of waiting) {
+            while (chunk.job) {
+                if (chunk.job.next().done) chunk.job = undefined;
+                if (performance.now() >= until) return;
+            }
         }
     }
 
-    // Paint the whole chunk into one image
-    private build(cx: number, cy: number): Chunk {
-        const key = `iso-chunk:${cx},${cy}`;
-        const texture = this.scene.textures.createCanvas(
-            key,
-            CHUNK * TILE_W,
-            CHUNK * TILE_H + 32,
-        )!;
+    // Is any of this chunk within `margin` pixels of the screen?
+    private within(cx: number, cy: number, margin: number) {
+        const view = this.scene.cameras.main.worldView;
+        const width = CHUNK * (TILE_W / 2) * SCALE;
+        const height = CHUNK * (TILE_H / 2) * SCALE;
+        const { x, y } = toScreen(cx * CHUNK, cy * CHUNK);
+        return !(
+            x + width < view.x - margin ||
+            x - width > view.right + margin ||
+            y + height * 2 < view.y - margin ||
+            y > view.bottom + margin + 256
+        );
+    }
+
+    // Paint the whole chunk into one image, pausing between small pieces
+    private *build(id: string, chunk: Chunk): Generator<void, void> {
+        const { cx, cy, key } = chunk;
+        const canvas = (name: string) =>
+            this.scene.textures.createCanvas(
+                name,
+                CHUNK * TILE_W,
+                CHUNK * TILE_H + 32 + GRASS_RISE,
+            )!;
+        const texture = canvas(key);
         const ctx = texture.context;
-
-        for (let j = 0; j < CHUNK; j++) {
-            for (let i = 0; i < CHUNK; i++) {
-                const tx = cx * CHUNK + i;
-                const ty = cy * CHUNK + j;
-                const x = (i - j + CHUNK - 1) * (TILE_W / 2);
-                const y = (i + j) * (TILE_H / 2);
-
-                const col = this.landColumn(tx, ty);
-                if (col < 0) {
-                    ctx.drawImage(this.bed, x, y + 16);
-                    ctx.drawImage(this.water, x, y + 8);
-                } else {
-                    this.drawLand(ctx, tx, ty, col, x, y);
+        let paving: ReturnType<typeof canvas> | undefined;
+        const layer = () => (paving ??= canvas(`${key}:top`)).context;
+        const each = function* (
+            draw: (tx: number, ty: number, x: number, y: number) => void,
+        ) {
+            for (let j = 0; j < CHUNK; j++) {
+                for (let i = 0; i < CHUNK; i++) {
+                    const x = (i - j + CHUNK - 1) * (TILE_W / 2);
+                    const y = (i + j) * (TILE_H / 2) + GRASS_RISE;
+                    draw(cx * CHUNK + i, cy * CHUNK + j, x, y);
                 }
+                yield;
             }
-        }
+        };
+
+        yield* each((tx, ty, x, y) => {
+            const col = this.landColumn(tx, ty);
+            // Water is left empty for IsoWater to fill
+            if (col >= 0) this.drawLand(ctx, tx, ty, col, x, y);
+        });
+        yield* each((tx, ty, x, y) => this.overlay(layer, tx, ty, x, y));
+
+        const show = (name: string, depth: number) =>
+            this.scene.add
+                .image(
+                    (cx - cy - 1) * CHUNK * (TILE_W / 2) * SCALE,
+                    ((cx + cy) * CHUNK * (TILE_H / 2) - GRASS_RISE) * SCALE,
+                    name,
+                )
+                .setOrigin(0)
+                .setScale(SCALE)
+                .setDepth(depth);
         texture.refresh();
+        chunk.image = show(key, -1_000_000 + cx + cy);
+        if (paving) {
+            paving.refresh();
+            // Over every chunk's grass, so none of it pokes through
+            chunk.top = show(`${key}:top`, -800_000);
+        }
+        yield;
 
-        const image = this.scene.add
-            .image(
-                (cx - cy - 1) * CHUNK * (TILE_W / 2) * SCALE,
-                (cx + cy) * CHUNK * (TILE_H / 2) * SCALE,
-                key,
-            )
-            .setOrigin(0)
-            .setScale(SCALE)
-            .setDepth(-1_000_000 + cx + cy);
-
-        return { image, key };
+        // Then whatever grows on it, one kind at a time
+        for (const build of this.onBuild) {
+            build(id, cx, cy);
+            yield;
+        }
     }
 }
