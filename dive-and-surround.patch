@@ -1,0 +1,457 @@
+diff --git a/src/game/game-objects/combat/Combat.ts b/src/game/game-objects/combat/Combat.ts
+index 7499c23..3175fbd 100644
+--- a/src/game/game-objects/combat/Combat.ts
++++ b/src/game/game-objects/combat/Combat.ts
+@@ -40,6 +40,14 @@ export const IMPACT = {
+     down: 800, // ms on the ground
+     safe: 2500, // ms after that before it can happen again
+ };
++// A leap out of the way, landing flat. Bites miss while in the air
++export const DIVE = {
++    speed: 460, // pixels a second
++    air: 320, // ms
++    prone: 420, // ms on the ground after
++    rest: 500, // ms after getting up before the next
++    height: 22, // pixels off the ground at the top
++};
+ const LOW = 35; // health
+ const HEIGHT = 12; // of the gun above the middle of the player, in pixels
+ const DROP = 28; // and above the ground
+@@ -85,6 +93,11 @@ export class Combat {
+     private marker = 0; // ms the hit marker shows
+     private killed = false;
+     private beat = 0;
++    private diving = 0; // ms left in the air
++    private prone = 0; // ms left flat after it
++    private rest = 0; // ms before another
++    private leap = { x: 1, y: 0 };
++    private keys: Input.Keyboard.Key[];
+     private notice: GameObjects.Text;
+ 
+     constructor(
+@@ -119,6 +132,10 @@ export class Combat {
+         this.speed = player.physics.speed;
+         this.color = player.body.fillColor;
+         scene.input.setDefaultCursor("none");
++        this.keys = ["w", "a", "s", "d"].map((key) =>
++            scene.input.keyboard!.addKey(key),
++        );
++        scene.input.keyboard!.on("keydown-SPACE", this.dive);
+ 
+         // Not when the press is on a button
+         scene.input.on("pointerdown", this.press);
+@@ -154,6 +171,50 @@ export class Combat {
+         this.sfx.click(500);
+     };
+ 
++    // The way the player is running, or else the way they are aiming
++    private dive = () => {
++        if (this.down > 0 || this.diving > 0 || this.rest > 0) return;
++        const [w, a, s, d] = this.keys.map((key) => (key.isDown ? 1 : 0));
++        let x = d - a;
++        let y = s - w;
++        if (!x && !y) {
++            const pointer = this.scene.input.activePointer;
++            const target = this.scene.cameras.main.getWorldPoint(
++                pointer.x,
++                pointer.y,
++            );
++            x = target.x - this.player.body.x;
++            y = target.y - this.player.body.y;
++        }
++        const far = Math.hypot(x, y) || 1;
++        this.leap = { x: x / far, y: y / far };
++        this.diving = DIVE.air;
++        this.rest = DIVE.air + DIVE.prone + DIVE.rest;
++        this.stagger = 0;
++        this.sfx.wake();
++        this.sfx.dive();
++    };
++
++    // In the air, then flat on the ground
++    private fall(delta: number) {
++        this.rest -= delta;
++        this.prone -= delta;
++        if (this.diving <= 0) return;
++        this.diving -= delta;
++        const push = this.player.physics.push;
++        push.x = this.leap.x * DIVE.speed;
++        push.y = this.leap.y * DIVE.speed;
++        if (this.diving > 0) return;
++
++        // Landed
++        this.prone = DIVE.prone;
++        push.x *= 0.4;
++        push.y *= 0.4;
++        const feet = this.player.physics.position.y + 30;
++        this.spray(this.player.body.x, feet, -Math.PI / 2, 0xb9a48a);
++        this.scene.cameras.main.shake(90, 0.004);
++    }
++
+     private say(text: string) {
+         const { width, height } = this.scene.scale;
+         this.notice
+@@ -174,6 +235,7 @@ export class Combat {
+         x?: number;
+         y?: number;
+     }) => {
++        if (this.diving > 0) return; // it missed
+         this.health -= damage;
+         this.unhurt = 0;
+         this.pain = 1;
+@@ -211,6 +273,7 @@ export class Combat {
+         this.ammo = GUN.magazine;
+         this.reloading = 0;
+         this.down = this.stagger = this.pain = 0;
++        this.diving = this.prone = 0;
+         this.recent = [];
+         push.x = push.y = 0;
+         this.monsters.clear();
+@@ -228,6 +291,7 @@ export class Combat {
+         this.safe -= ms;
+         this.flash -= ms;
+         this.marker -= ms;
++        this.fall(ms);
+ 
+         const body = this.player.body;
+         const hand = {
+@@ -273,14 +337,16 @@ export class Combat {
+     // Shooting and being bitten slow the player down
+     private move(firing: boolean, delta: number) {
+         let slow = 1;
+-        if (firing && this.reloading <= 0) slow = SLOW.firing;
++        // Nothing to steer with in the air or on the ground
++        if (this.diving > 0 || this.prone > 0) this.slow = slow = 0;
++        else if (firing && this.reloading <= 0) slow = SLOW.firing;
+         else if (this.reloading > 0) slow = SLOW.reloading;
+         if (this.stagger > 0) slow = Math.min(slow, SLOW.staggered);
+         if (this.health <= LOW) slow *= SLOW.hurt;
+         // Eases between speeds, so it feels like weight
+         this.slow += (slow - this.slow) * Math.min(1, delta / 90);
+         this.player.physics.speed =
+-            this.down > 0 ? 0 : this.speed * this.slow;
++            this.down > 0 || this.diving > 0 || this.prone > 0 ? 0 : this.speed * this.slow;
+     }
+ 
+     // The body and gun
+@@ -292,7 +358,19 @@ export class Combat {
+         const body = this.player.body;
+         body.setFillStyle(this.flash > 0 ? 0xffffff : this.color);
+         // Flat on the ground, then up again
+-        body.setRotation(this.down > 0 ? Math.PI / 2 : 0);
++        const side = this.leap.x < 0 ? -1 : 1;
++        const flat = this.diving > 0 || this.prone > 0;
++        body.setRotation(
++            this.down > 0 ? Math.PI / 2 : flat ? (side * Math.PI) / 2 : 0,
++        );
++        if (this.diving > 0) {
++            const air = Math.sin((this.diving / DIVE.air) * Math.PI);
++            body.y -= air * DIVE.height;
++            hand.y -= air * DIVE.height;
++        } else if (this.prone > 0) {
++            body.y += 16;
++            hand.y += 16;
++        }
+ 
+         this.kick *= Math.exp(-delta / 45);
+         this.gun
+@@ -518,7 +596,7 @@ export class Combat {
+         const ammo =
+             this.reloading > 0
+                 ? "Reloading..."
+-                : `Ammo ${this.ammo}/${GUN.magazine}  (R reload, N mute)`;
++                : `Ammo ${this.ammo}/${GUN.magazine}  (R reload, Space dive, N mute)`;
+         this.label.setPosition(12, y - 30);
+         if (this.label.text !== ammo) this.label.setText(ammo);
+     }
+diff --git a/src/game/game-objects/combat/Sfx.ts b/src/game/game-objects/combat/Sfx.ts
+index 937f5e9..1ffceeb 100644
+--- a/src/game/game-objects/combat/Sfx.ts
++++ b/src/game/game-objects/combat/Sfx.ts
+@@ -36,6 +36,10 @@ export class Sfx {
+         this.noise(0.15, 500, 100, 0.3);
+     }
+ 
++    dive() {
++        this.noise(0.28, 1400, 150, 0.22);
++    }
++
+     click(pitch: number) {
+         this.tone(pitch, pitch / 2, 0.05, 0.2, "square");
+     }
+diff --git a/src/game/game-objects/monsters/Monsters.ts b/src/game/game-objects/monsters/Monsters.ts
+index edadccb..9f4eb4e 100644
+--- a/src/game/game-objects/monsters/Monsters.ts
++++ b/src/game/game-objects/monsters/Monsters.ts
+@@ -24,7 +24,7 @@ export const ARACHNID = {
+     chase: 3.6,
+     sight: 11, // tiles at which it goes for the player
+     lose: 20, // tiles at which it gives up
+-    reach: 1.2, // tiles at which it attacks
++    reach: 1.5, // tiles at which it attacks
+ };
+ // Roaming groups that come in from off screen
+ export const PATROL = {
+@@ -46,6 +46,14 @@ export const BREACH = {
+     interrupted: 4, // seconds before another may try
+ };
+ export const MAX_ALIVE = 40;
++// How those after the player spread out round them
++export const SURROUND = {
++    from: 16, // tiles from the player at which they take up places
++    close: 6, // how many go in to bite; the rest wait round them
++    outer: 4.5, // tiles out that they wait
++    lead: 0.6, // seconds ahead of a running player that they aim
++    room: 1.1, // tiles they try to keep from each other
++};
+ 
+ const CLEAR = RADIUS + 3; // tiles from a settlement's middle to a nest
+ // Which frames of the sheet do what
+@@ -74,7 +82,9 @@ type Arachnid = {
+     rest: number; // ms before wandering on
+     cooldown: number; // ms before attacking again
+     stun: number; // ms left reeling from a hit
+-    side: number; // the direction it comes at the player from
++    pace: number; // some are quicker than others
++    turn: number; // which way round things in the way
++    place?: { angle: number; radius: number }; // round the player
+ };
+ 
+ type Active = {
+@@ -104,6 +114,7 @@ export class Monsters {
+     private breachIn = 0;
+     private call: Call | null = null;
+     private me: Point = { x: 0, y: 0 };
++    private velocity = { x: 0, y: 0 }; // the player's, in tiles a second
+     private wave = 0; // changes when a breach still digging is called off
+ 
+     constructor(
+@@ -246,17 +257,122 @@ export class Monsters {
+         const ms = Math.min(delta, 100);
+         const position = player.physics.position;
+         const me = toTile(position.x, position.y + 16);
++        this.track(me, ms);
+         this.me = me;
+ 
+         this.updateNests(me, ms);
+         this.updatePatrols(me, ms);
++        this.surround(me);
+         for (const bug of [...this.bugs]) {
+             // A death part way through removes the rest
+             if (bug.sprite.active) this.think(bug, me, ms);
+         }
++        this.spread(ms);
+         this.updateBreach(me, ms);
+     }
+ 
++    // How fast the player is running, smoothed
++    private track(me: Point, delta: number) {
++        let x = ((me.x - this.me.x) / delta) * 1000;
++        let y = ((me.y - this.me.y) / delta) * 1000;
++        if (Math.hypot(x, y) > 12) x = y = 0; // moved there all at once
++        const blend = Math.min(1, delta / 200);
++        this.velocity.x += (x - this.velocity.x) * blend;
++        this.velocity.y += (y - this.velocity.y) * blend;
++    }
++
++    // Gives each one after the player its own place round them
++    private surround(me: Point) {
++        const away = (a: Arachnid) => Math.hypot(a.x - me.x, a.y - me.y);
++        const after = this.bugs
++            .filter((a) => a.alert && this.call?.caller !== a)
++            .filter((a) => away(a) < SURROUND.from)
++            .sort((a, b) => away(a) - away(b));
++        for (const a of this.bugs) a.place = undefined;
++        this.share(after.slice(0, SURROUND.close), me, 1.3);
++        this.share(after.slice(SURROUND.close), me, SURROUND.outer);
++    }
++
++    // Evenly round the player, in the order they are already in, turned to
++    // whichever angle asks the least walking
++    private share(bugs: Arachnid[], me: Point, radius: number) {
++        const ordered = bugs
++            .map((bug) => ({
++                bug,
++                angle: Math.atan2(bug.y - me.y, bug.x - me.x),
++            }))
++            .sort((a, b) => a.angle - b.angle);
++        const gap = (Math.PI * 2) / ordered.length;
++        let sin = 0;
++        let cos = 0;
++        ordered.forEach(({ angle }, i) => {
++            sin += Math.sin(angle - i * gap);
++            cos += Math.cos(angle - i * gap);
++        });
++        const turn = Math.atan2(sin, cos);
++        ordered.forEach(({ bug }, i) => {
++            bug.place = { angle: turn + i * gap, radius };
++        });
++    }
++
++    // Where one heads for to get to its place without cutting through
++    private approach(a: Arachnid, me: Point): Point {
++        const { angle, radius } = a.place!;
++        let lx = this.velocity.x * SURROUND.lead;
++        let ly = this.velocity.y * SURROUND.lead;
++        // Close in, go for where the player is
++        if (Math.hypot(a.x - me.x, a.y - me.y) < 2) lx = ly = 0;
++        const centre = { x: me.x + lx, y: me.y + ly };
++        const d = Math.hypot(a.x - centre.x, a.y - centre.y);
++        const now = Math.atan2(a.y - centre.y, a.x - centre.x);
++        const off = Math.atan2(Math.sin(angle - now), Math.cos(angle - now));
++        const at = (bearing: number, out: number) => ({
++            x: centre.x + Math.cos(bearing) * out,
++            y: centre.y + Math.sin(bearing) * out,
++        });
++        // Far off, fan out; nearer, circle round to the place; then close
++        if (d > radius + 5) return at(angle, radius + 2.5);
++        if (Math.abs(off) > 0.5) {
++            const out = Math.max(radius + 1.2, Math.min(d, radius + 2.5));
++            return at(now + Math.max(-0.7, Math.min(0.7, off)), out);
++        }
++        return at(angle, radius);
++    }
++
++    // Pushes apart any that are on top of each other
++    private spread(delta: number) {
++        const most = (2.5 * delta) / 1000;
++        for (let i = 0; i < this.bugs.length; i++) {
++            const a = this.bugs[i];
++            // Not inside the player either
++            const px = a.x - this.me.x;
++            const py = a.y - this.me.y;
++            const gap = Math.hypot(px, py);
++            if (gap > 0.01 && gap < 1) {
++                const out = Math.min(most, 1 - gap) / gap;
++                this.nudge(a, px * out, py * out);
++            }
++            for (let j = i + 1; j < this.bugs.length; j++) {
++                const b = this.bugs[j];
++                let dx = b.x - a.x;
++                let dy = b.y - a.y;
++                let d = Math.hypot(dx, dy);
++                if (d >= SURROUND.room) continue;
++                if (d < 0.01) [dx, dy, d] = [1, 0, 1];
++                const push = Math.min(most, (SURROUND.room - d) / 2);
++                this.nudge(a, (-dx / d) * push, (-dy / d) * push);
++                this.nudge(b, (dx / d) * push, (dy / d) * push);
++            }
++        }
++    }
++
++    private nudge(a: Arachnid, dx: number, dy: number) {
++        if (this.blocked(a.x + dx, a.y + dy)) return;
++        a.x += dx;
++        a.y += dy;
++        this.put(a);
++    }
++
+     private updateNests(me: Point, delta: number) {
+         for (const nest of this.nests(me.x, me.y, NESTS.wake)) {
+             if (this.active.has(nest)) continue;
+@@ -468,9 +584,10 @@ export class Monsters {
+             rest: 0,
+             cooldown: 0,
+             stun: 0,
+-            side: Math.random() * Math.PI * 2,
++            pace: 0.9 + Math.random() * 0.25,
++            turn: Math.random() < 0.5 ? -1 : 1,
+         };
+-        this.place(bug);
++        this.put(bug);
+         this.bugs.push(bug);
+         return bug;
+     }
+@@ -512,9 +629,9 @@ export class Monsters {
+ 
+         const arrived = Math.hypot(a.goalX - a.x, a.goalY - a.y) < 0.3;
+         if (a.alert) {
+-            // Each to its own side, so they don't pile up
+-            a.goalX = me.x + Math.cos(a.side) * 0.8;
+-            a.goalY = me.y + Math.sin(a.side) * 0.8;
++            const goal = a.place ? this.approach(a, me) : me;
++            a.goalX = goal.x;
++            a.goalY = goal.y;
+         } else if (a.rest <= 0 && arrived) {
+             // Guards stay by their nest; a patrol that is there drifts on
+             const home = a.nest ?? a;
+@@ -528,6 +645,8 @@ export class Monsters {
+         const far = Math.hypot(dx, dy);
+         if (far < 0.3) {
+             a.sprite.play("arachnid-idle", true);
++            // Waiting ones watch the player
++            if (a.alert) a.sprite.setFlipX(me.x - a.x - (me.y - a.y) < 0);
+             return;
+         }
+         const speed = a.alert
+@@ -535,25 +654,36 @@ export class Monsters {
+             : a.kind === "patrol"
+               ? ARACHNID.march
+               : ARACHNID.wander;
+-        const step = Math.min(far, (speed * delta) / 1000);
+-        let x = a.x + (dx / far) * step;
+-        let y = a.y + (dy / far) * step;
+-        // No path finding yet: slide along whatever is in the way
+-        if (this.blocked(x, y)) {
+-            if (!this.blocked(x, a.y)) y = a.y;
+-            else if (!this.blocked(a.x, y)) x = a.x;
+-            else {
+-                a.goalX = a.x;
+-                a.goalY = a.y;
+-                a.sprite.play("arachnid-idle", true);
+-                return;
+-            }
++        const step = Math.min(far, (speed * a.pace * delta) / 1000);
++        // No path finding yet: feel for a way round whatever is in the way,
++        // keeping to one side so it doesn't dither
++        const ahead = Math.atan2(dy, dx);
++        let moved = false;
++        const stuck = this.blocked(a.x, a.y); // free to walk out
++        for (const veer of [0, 0.8, 1.6, -0.8, -1.6]) {
++            const bearing = ahead + veer * a.turn;
++            const x = a.x + Math.cos(bearing) * step;
++            const y = a.y + Math.sin(bearing) * step;
++            // Looks a little further than the step, so as not to hug walls
++            const lookX = a.x + Math.cos(bearing) * 0.6;
++            const lookY = a.y + Math.sin(bearing) * 0.6;
++            const shut = this.blocked(x, y) || this.blocked(lookX, lookY);
++            if (shut && !stuck) continue;
++            if (veer < 0) a.turn = -a.turn;
++            a.x = x;
++            a.y = y;
++            moved = true;
++            break;
++        }
++        if (!moved) {
++            a.goalX = a.x;
++            a.goalY = a.y;
++            a.sprite.play("arachnid-idle", true);
++            return;
+         }
+-        a.x = x;
+-        a.y = y;
+         a.sprite.play("arachnid-walk", true);
+         a.sprite.setFlipX(dx - dy < 0); // towards the left of the screen
+-        this.place(a);
++        this.put(a);
+     }
+ 
+     private bite(a: Arachnid) {
+@@ -575,7 +705,7 @@ export class Monsters {
+         if (this.blocked(to.x, to.y)) return;
+         a.x = to.x;
+         a.y = to.y;
+-        this.place(a);
++        this.put(a);
+     }
+ 
+     // Spray out of the far side of a wound
+@@ -620,7 +750,7 @@ export class Monsters {
+         return inside(i, j) && site.layout.cells[at(i, j)] === BUILT;
+     }
+ 
+-    private place({ sprite, shadow, x, y }: Arachnid) {
++    private put({ sprite, shadow, x, y }: Arachnid) {
+         const p = toScreen(x, y);
+         sprite.setPosition(p.x, p.y).setDepth(p.y);
+         shadow.setPosition(p.x, p.y - 4);

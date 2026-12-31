@@ -9,6 +9,12 @@ export class Boot extends Scene {
 
     preload() {
         this.load.setPath("assets");
+        this.load.image("arachnid", "enemies/aracnites/small.png");
+        this.load.spritesheet(
+            "arachnid-nest",
+            "structures/aracnite-spawn.png",
+            { frameWidth: 256, frameHeight: 256 },
+        );
         this.load.atlas(
             "buildings",
             "buildings/buildings.png",

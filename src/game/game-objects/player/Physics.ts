@@ -15,6 +15,7 @@ export class Physics {
     collider: Collider;
     speed = 150;
     velocity = { x: 0, y: 0 };
+    push = { x: 0, y: 0 }; // knockback, in pixels a second
     characterController: KinematicCharacterController;
 
     constructor(world: World, x: number, y: number) {
@@ -59,8 +60,11 @@ export class Physics {
             x: input.horizontal,
             y: input.vertical,
         });
-        this.velocity.x = direction.x * this.speed * dt;
-        this.velocity.y = direction.y * this.speed * dt;
+        this.velocity.x = (direction.x * this.speed + this.push.x) * dt;
+        this.velocity.y = (direction.y * this.speed + this.push.y) * dt;
+        const fade = Math.exp(-12 * dt);
+        this.push.x *= fade;
+        this.push.y *= fade;
         this.move();
     }
 }

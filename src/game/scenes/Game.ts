@@ -16,10 +16,14 @@ import {
     TREE,
 } from "../game-objects/pro-gen/iso/foliage";
 import { IsoWater } from "../game-objects/pro-gen/iso/water";
-import { toScreen, toTile } from "../game-objects/pro-gen/iso/config";
+import { toTile } from "../game-objects/pro-gen/iso/config";
 import { IsoPois } from "../game-objects/pro-gen/iso/pois";
-import { PoiVisitor } from "../game-objects/utils/PoiVisitor";
+import { MissionSwitcher } from "../game-objects/utils/MissionSwitcher";
+import { MissionArea } from "../game-objects/mission/MissionArea";
 import { Interact } from "../game-objects/utils/Interact";
+import { Minimap } from "../game-objects/utils/Minimap";
+import { Monsters } from "../game-objects/monsters/Monsters";
+import { Combat } from "../game-objects/combat/Combat";
 
 export class Game extends Scene {
     playerInput: PlayerInput;
@@ -32,6 +36,10 @@ export class Game extends Scene {
     water: IsoWater;
     pois: IsoPois;
     interact: Interact;
+    minimap: Minimap;
+    monsters: Monsters;
+    combat: Combat;
+    mission: MissionArea;
     trees: IsoFoliage;
     bushes: IsoFoliage;
     rocks: IsoFoliage[];
@@ -48,14 +56,34 @@ export class Game extends Scene {
         this.water = new IsoWater(this, this.ground);
 
         this.pois = new IsoPois(this, this.world, this.ground, seed);
-        // Start at the living quarters, if there is room for them
-        const home = this.pois.site(0, 0);
-        const dry = this.ground.findSpawn();
-        const spawn = home ? this.pois.entrance(home) : toScreen(dry.x, dry.y);
+        const site = this.pois.site(0, 0)!;
+        const spawn = this.pois.entrance(site);
         const tile = toTile(spawn.x, spawn.y);
         this.player = new Player(this, this.world, spawn.x, spawn.y - 16);
-        new PoiVisitor(this, this.pois, this.player);
+        this.mission = new MissionArea(this, this.pois, this.player);
+
+        new MissionSwitcher(this, this.mission, this.pois);
+        this.mission.setArea([
+            "Living Quarters",
+            "Military Base",
+            "Communication Zone",
+        ]);
         this.interact = new Interact(this, this.pois, this.player);
+        this.monsters = new Monsters(
+            this,
+            this.world,
+            this.ground,
+            this.pois,
+            seed,
+        );
+        this.minimap = new Minimap(
+            this,
+            this.ground,
+            this.pois,
+            this.player,
+            this.monsters,
+            this.mission,
+        );
 
         const plant = [this, this.world, this.ground, seed, tile] as const;
         this.rocks = [MOSSY_ROCK, BROWN_ROCK].map(
@@ -70,6 +98,13 @@ export class Game extends Scene {
         );
 
         this.playerInput = new PlayerInput(this);
+        this.combat = new Combat(
+            this,
+            this.player,
+            this.monsters,
+            this.pois,
+            this.mission,
+        );
 
         this.cameras.main.startFollow(this.player.body);
         this.profiler = new Profiler(this);
@@ -96,6 +131,12 @@ export class Game extends Scene {
 
         profiler.time("ground", () => this.ground.update());
         profiler.time("water", () => this.water.update());
+        profiler.time("minimap", () => this.minimap.update());
+        this.mission.update();
+        profiler.time("monsters", () => {
+            this.monsters.update(this.player, delta);
+            this.combat.update(delta);
+        });
         profiler.time("pois", () => {
             this.pois.update(this.player.body);
             this.interact.update();

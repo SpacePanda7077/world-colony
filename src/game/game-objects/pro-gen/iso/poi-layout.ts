@@ -10,7 +10,7 @@ const CLEAR_MAX = 6;
 export const EMPTY = 0;
 export const ROAD = 1;
 export const YARD = 2; // paved ground around a building
-const BUILT = 3;
+export const BUILT = 3;
 const WET = 4;
 
 export type Placed = {

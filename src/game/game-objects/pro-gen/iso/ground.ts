@@ -318,6 +318,11 @@ export class IsoGround {
         return column;
     }
 
+    // Like landColumn, but not remembered. For looking far afield
+    sample(x: number, y: number) {
+        return this.columns.get(`${x},${y}`) ?? this.findColumn(x, y);
+    }
+
     private findColumn(x: number, y: number) {
         if (this.isWater(x, y)) return -1;
 

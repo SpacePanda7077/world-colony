@@ -6,7 +6,10 @@ import { BUILDINGS, POI_SIZE, POI_TYPES, PoiType } from "./poi-types";
 import { Layout, Placed, RADIUS, ROAD, at, inside, plan } from "./poi-layout";
 
 export const ATLAS = "buildings";
-const REGION = RADIUS * 2 + 32; // tiles; each holds one settlement at most
+// The map is a square of plots, GRID either way from the middle one, with one
+// settlement to a plot
+export const REGION = RADIUS * 2 + 32; // tiles along a side of a plot
+export const GRID = 1;
 const SHOW = RADIUS * 64 + 1600; // pixels from the camera to build a site
 const HIDE = SHOW + 600; // and to take it down again
 const PAVING = {
@@ -38,9 +41,10 @@ type Built = {
     markers: GameObjects.Graphics;
 };
 
-// Scatters settlements over the world. Missions can use `site` and `nearby`
-// to find them
+// One of each settlement. Living Quarters is in the middle plot, the others are
+// shuffled round it
 export class IsoPois {
+    private plots = new Map<string, PoiType>();
     private sites = new Map<string, Site | null>();
     private jobs = new Map<string, Generator<void, Site | null>>();
     private built = new Map<Site, Built>();
@@ -51,6 +55,21 @@ export class IsoPois {
         private ground: IsoGround,
         private seed: number,
     ) {
+        const around: string[] = [];
+        for (let y = -GRID; y <= GRID; y++) {
+            for (let x = -GRID; x <= GRID; x++) {
+                if (x || y) around.push(`${x},${y}`);
+            }
+        }
+        const random = this.random(0, 0, 11);
+        for (let i = around.length - 1; i > 0; i--) {
+            const j = Math.floor(random() * (i + 1));
+            [around[i], around[j]] = [around[j], around[i]];
+        }
+        const [home, ...others] = POI_TYPES;
+        this.plots.set("0,0", home);
+        others.forEach((type, i) => this.plots.set(around[i], type));
+
         // Plants stay off streets and buildings
         ground.cleared = (x, y, margin) => {
             const site = this.site(region(x), region(y));
@@ -78,6 +97,21 @@ export class IsoPois {
         return step.value;
     }
 
+    // Plans every settlement on the map
+    all(): Site[] {
+        return [...this.plots.keys()].map((id) => {
+            const [rx, ry] = id.split(",").map(Number);
+            return this.site(rx, ry)!;
+        });
+    }
+
+    // The settlement of one kind
+    find(name: string): Site {
+        const found = this.all().find((site) => site.type.name === name);
+        if (!found) throw new Error(`No settlement called ${name}`);
+        return found;
+    }
+
     // Plans settlements a little at a time, before the player gets to them
     private prepare(tx: number, ty: number) {
         const until = performance.now() + 2;
@@ -99,6 +133,27 @@ export class IsoPois {
                 return; // one at a time
             }
         }
+    }
+
+    // The site of the region a tile is in, without planning it: undefined
+    // if that has not happened yet
+    peek(tx: number, ty: number) {
+        const id = `${region(tx)},${region(ty)}`;
+        return this.plots.has(id) ? this.sites.get(id) : null;
+    }
+
+    // Is there a street, yard or building on this tile?
+    paved(tx: number, ty: number) {
+        const site = this.peek(tx, ty);
+        if (!site) return false;
+        const x = tx - site.x;
+        const y = ty - site.y;
+        return inside(x, y) && site.layout.near[at(x, y)] === 0;
+    }
+
+    // Every settlement planned so far
+    planned(): Site[] {
+        return [...this.sites.values()].filter((site) => site !== null);
     }
 
     nearby(tx: number, ty: number, reach = 1): Site[] {
@@ -143,26 +198,8 @@ export class IsoPois {
         };
     }
 
-    // Every 3x3 block of regions gets each type once, and one gap. The
-    // living quarters are always where the player starts
-    private typeFor(rx: number, ry: number): PoiType | null {
-        const bx = Math.floor((rx + 1) / 3);
-        const by = Math.floor((ry + 1) / 3);
-        const random = this.random(bx, by, 11);
-        const start = bx === 0 && by === 0;
-        const bag: (PoiType | null)[] = [...POI_TYPES, null];
-        if (start) bag.shift(); // living quarters, placed below
-        for (let i = bag.length - 1; i > 0; i--) {
-            const j = Math.floor(random() * (i + 1));
-            [bag[i], bag[j]] = [bag[j], bag[i]];
-        }
-        if (start) bag.splice(4, 0, POI_TYPES[0]);
-        const slot = (ry - by * 3 + 1) * 3 + (rx - bx * 3 + 1);
-        return bag[slot];
-    }
-
     private *create(rx: number, ry: number): Generator<void, Site | null> {
-        const type = this.typeFor(rx, ry);
+        const type = this.plots.get(`${rx},${ry}`);
         if (!type) return null;
 
         // The driest of several spots, kept well inside the region
@@ -445,5 +482,5 @@ export class IsoPois {
     }
 }
 
-// Region 0 is centred on the start of the world
-const region = (tile: number) => Math.floor((tile + REGION / 2) / REGION);
+// Plot 0 is centred on the start of the world
+export const region = (tile: number) => Math.floor((tile + REGION / 2) / REGION);

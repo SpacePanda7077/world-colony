@@ -1,0 +1,920 @@
+diff --git a/src/game/game-objects/combat/Combat.ts b/src/game/game-objects/combat/Combat.ts
+new file mode 100644
+index 0000000..89f15b4
+--- /dev/null
++++ b/src/game/game-objects/combat/Combat.ts
+@@ -0,0 +1,236 @@
++import { Scene, Scenes, GameObjects, Input } from "phaser";
++import { EventBus } from "../../EventBus";
++import { Player } from "../player/Player";
++import { MissionArea } from "../mission/MissionArea";
++import { Monsters } from "../monsters/Monsters";
++import { IsoPois } from "../pro-gen/iso/pois";
++import { BUILT, at, inside } from "../pro-gen/iso/poi-layout";
++import { toTile } from "../pro-gen/iso/config";
++
++export const GUN = {
++    damage: 10,
++    rate: 8, // shots a second
++    speed: 900, // pixels a second
++    range: 520, // pixels
++    spread: 0.05, // radians either way
++    magazine: 30,
++    reload: 1600, // ms
++};
++export const HEALTH = {
++    max: 100,
++    regen: 6, // a second
++    delay: 5000, // ms without being hurt before it comes back
++};
++const HEIGHT = 12; // of the gun above the middle of the player, in pixels
++const DROP = 28; // and above the ground
++
++type Bullet = {
++    line: GameObjects.Rectangle;
++    vx: number;
++    vy: number;
++    left: number; // pixels still to fly
++};
++
++// The player's gun and health. Hold the mouse button to fire, R to reload.
++// Listen for "player-died" on the EventBus
++export class Combat {
++    health = HEALTH.max;
++    private ammo = GUN.magazine;
++    private reloading = 0; // ms left
++    private wait = 0; // ms before the next shot
++    private unhurt = 0; // ms
++    private holding = false;
++    private bullets: Bullet[] = [];
++    private gun: GameObjects.Rectangle;
++    private bar: GameObjects.Graphics;
++    private label: GameObjects.Text;
++    private notice: GameObjects.Text;
++
++    constructor(
++        private scene: Scene,
++        private player: Player,
++        private monsters: Monsters,
++        private pois: IsoPois,
++        private mission: MissionArea,
++    ) {
++        this.gun = scene.add
++            .rectangle(0, 0, 30, 8, 0x222831)
++            .setStrokeStyle(2, 0x000000)
++            .setOrigin(0.15, 0.5);
++        const hud = <T extends GameObjects.Graphics | GameObjects.Text>(
++            item: T,
++        ) => item.setScrollFactor(0).setDepth(1_000_000_000) as T;
++        this.bar = hud(scene.add.graphics());
++        const style = {
++            fontSize: "16px",
++            backgroundColor: "#000000aa",
++            padding: { x: 8, y: 4 },
++        };
++        this.label = hud(scene.add.text(12, 0, "", style));
++        this.notice = hud(
++            scene.add.text(0, 0, "", { ...style, fontSize: "24px" }),
++        )
++            .setOrigin(0.5)
++            .setVisible(false);
++        monsters.hot = (x, y) => mission.near(x, y, 40);
++
++        // Not when the press is on a button
++        scene.input.on("pointerdown", this.press);
++        scene.input.on("pointerup", this.release);
++        scene.input.on("pointerupoutside", this.release);
++        scene.input.keyboard!.on("keydown-R", this.reload);
++        EventBus.on("monster-attack", this.hurt);
++        EventBus.on("bug-breach", this.warn);
++        const off = () => {
++            EventBus.off("monster-attack", this.hurt);
++            EventBus.off("bug-breach", this.warn);
++        };
++        scene.events.once(Scenes.Events.SHUTDOWN, off);
++        scene.events.once(Scenes.Events.DESTROY, off);
++    }
++
++    private press = (_: Input.Pointer, over: GameObjects.GameObject[]) => {
++        this.holding = over.length === 0;
++    };
++
++    private release = () => {
++        this.holding = false;
++    };
++
++    private reload = () => {
++        if (this.reloading > 0 || this.ammo === GUN.magazine) return;
++        this.reloading = GUN.reload;
++    };
++
++    private say(text: string) {
++        const { width, height } = this.scene.scale;
++        this.notice
++            .setText(text)
++            .setPosition(width / 2, height * 0.15)
++            .setVisible(true);
++        this.scene.time.delayedCall(2000, () => this.notice.setVisible(false));
++    }
++
++    private warn = () => this.say("BUG BREACH");
++
++    private hurt = ({ damage }: { damage: number }) => {
++        this.health -= damage;
++        this.unhurt = 0;
++        this.scene.cameras.main.shake(100, 0.004);
++        if (this.health > 0) return;
++
++        this.health = HEALTH.max;
++        this.ammo = GUN.magazine;
++        this.reloading = 0;
++        this.monsters.clear();
++        this.mission.moveTo(this.mission.nearest());
++        this.say("YOU DIED");
++        EventBus.emit("player-died");
++    };
++
++    // Call every frame
++    update(delta: number) {
++        const ms = Math.min(delta, 100);
++        const { x } = this.player.body;
++        const hand = { x, y: this.player.physics.position.y - HEIGHT };
++        const pointer = this.scene.input.activePointer;
++        const target = this.scene.cameras.main.getWorldPoint(
++            pointer.x,
++            pointer.y,
++        );
++        const angle = Math.atan2(target.y - hand.y, target.x - hand.x);
++        this.gun
++            .setPosition(hand.x, hand.y)
++            .setRotation(angle)
++            .setDepth(this.player.body.depth + (Math.sin(angle) < 0 ? -1 : 2));
++
++        this.wait -= ms;
++        if (this.reloading > 0) {
++            this.reloading -= ms;
++            if (this.reloading <= 0) this.ammo = GUN.magazine;
++        } else if (this.holding && pointer.isDown && this.wait <= 0) {
++            this.wait = 1000 / GUN.rate;
++            this.fire(hand, angle);
++        }
++
++        this.fly(ms);
++
++        this.unhurt += ms;
++        if (this.unhurt > HEALTH.delay) {
++            const healed = this.health + (HEALTH.regen * ms) / 1000;
++            this.health = Math.min(HEALTH.max, healed);
++        }
++        this.draw();
++    }
++
++    private fire(hand: { x: number; y: number }, angle: number) {
++        const aim = angle + (Math.random() - 0.5) * 2 * GUN.spread;
++        const [cos, sin] = [Math.cos(aim), Math.sin(aim)];
++        const line = this.scene.add
++            .rectangle(hand.x + cos * 26, hand.y + sin * 26, 14, 3, 0xffe27a)
++            .setRotation(aim);
++        this.bullets.push({
++            line,
++            vx: cos * GUN.speed,
++            vy: sin * GUN.speed,
++            left: GUN.range,
++        });
++        const flash = this.scene.add
++            .circle(line.x, line.y, 7, 0xfff3b0)
++            .setDepth(this.player.body.depth + 3);
++        this.scene.time.delayedCall(40, () => flash.destroy());
++        if (--this.ammo === 0) this.reload();
++    }
++
++    private fly(delta: number) {
++        this.bullets = this.bullets.filter((bullet) => {
++            const { line, vx, vy } = bullet;
++            const travel = (GUN.speed * delta) / 1000;
++            // In short hops, so nothing is jumped over
++            const steps = Math.ceil(travel / 12);
++            for (let i = 0; i < steps; i++) {
++                line.x += (vx * delta) / 1000 / steps;
++                line.y += (vy * delta) / 1000 / steps;
++                bullet.left -= travel / steps;
++                if (
++                    bullet.left <= 0 ||
++                    this.walled(line.x, line.y + DROP) ||
++                    this.monsters.hit(line.x, line.y, GUN.damage)
++                ) {
++                    line.destroy();
++                    return false;
++                }
++            }
++            line.setDepth(line.y + DROP);
++            return true;
++        });
++    }
++
++    // Is there a building on the ground here?
++    private walled(px: number, py: number) {
++        const tile = toTile(px, py);
++        const tx = Math.floor(tile.x);
++        const ty = Math.floor(tile.y);
++        const site = this.pois.peek(tx, ty);
++        if (!site) return false;
++        const [i, j] = [tx - site.x, ty - site.y];
++        return inside(i, j) && site.layout.cells[at(i, j)] === BUILT;
++    }
++
++    private draw() {
++        const y = this.scene.scale.height - 40;
++        const full = 220;
++        this.bar
++            .clear()
++            .fillStyle(0x000000, 0.7)
++            .fillRect(12, y, full + 4, 18)
++            .fillStyle(this.health > 35 ? 0x46d160 : 0xe5383b)
++            .fillRect(14, y + 2, (full * this.health) / HEALTH.max, 14);
++        const ammo =
++            this.reloading > 0
++                ? "Reloading..."
++                : `Ammo ${this.ammo}/${GUN.magazine}  (R)`;
++        this.label.setPosition(12, y - 30);
++        if (this.label.text !== ammo) this.label.setText(ammo);
++    }
++}
+diff --git a/src/game/game-objects/mission/MissionArea.ts b/src/game/game-objects/mission/MissionArea.ts
+index ea467f2..6cff984 100644
+--- a/src/game/game-objects/mission/MissionArea.ts
++++ b/src/game/game-objects/mission/MissionArea.ts
+@@ -83,6 +83,19 @@ export class MissionArea {
+         return this.contains(feet.x, feet.y);
+     }
+ 
++    // The mission's settlement closest to the player
++    nearest(): Site {
++        const { x, y } = this.player.physics.position;
++        const me = toTile(x, y + 16);
++        const away = (s: Site) => Math.hypot(s.x - me.x, s.y - me.y);
++        return [...this.sites].sort((a, b) => away(a) - away(b))[0];
++    }
++
++    // Is this tile within `range` of one of the mission's settlements?
++    near(tx: number, ty: number, range: number) {
++        return this.sites.some((s) => Math.hypot(s.x - tx, s.y - ty) < range);
++    }
++
+     // Puts the player on the street at one of the mission's settlements
+     moveTo(site: Site) {
+         const to = this.pois.entrance(site);
+@@ -138,10 +151,7 @@ export class MissionArea {
+     }
+ 
+     private bringBack() {
+-        const { x, y } = this.player.physics.position;
+-        const me = toTile(x, y + 16);
+-        const away = (s: Site) => Math.hypot(s.x - me.x, s.y - me.y);
+-        this.moveTo([...this.sites].sort((a, b) => away(a) - away(b))[0]);
++        this.moveTo(this.nearest());
+         this.left = MISSION.grace;
+         EventBus.emit("mission-area-timeout");
+     }
+diff --git a/src/game/game-objects/monsters/Monsters.ts b/src/game/game-objects/monsters/Monsters.ts
+index 9c49857..30389b7 100644
+--- a/src/game/game-objects/monsters/Monsters.ts
++++ b/src/game/game-objects/monsters/Monsters.ts
+@@ -1,27 +1,52 @@
+ import { Scene, GameObjects, Animations } from "phaser";
+-import { ColliderDesc, World } from "@dimforge/rapier2d-compat";
++import { Collider, ColliderDesc, World } from "@dimforge/rapier2d-compat";
+ import { EventBus } from "../../EventBus";
+ import { Player } from "../player/Player";
+ import { IsoGround } from "../pro-gen/iso/ground";
+ import { GRID, IsoPois, REGION } from "../pro-gen/iso/pois";
+-import { RADIUS } from "../pro-gen/iso/poi-layout";
++import { BUILT, RADIUS, at, inside } from "../pro-gen/iso/poi-layout";
+ import { toScreen, toTile } from "../pro-gen/iso/config";
+ 
+ export const NESTS = {
+     count: 2, // in each plot of the map
+-    wake: 18, // tiles from a nest at which it starts spawning
+-    sleep: 32, // and at which its arachnids are put away
+-    brood: 3, // arachnids out of one nest at a time
+-    every: 2500, // ms between them
++    health: 200,
++    wake: 18, // tiles from a nest at which it puts out guards
++    sleep: 32, // and at which it goes quiet again
++    guards: 3, // at a time
++    every: 8000, // ms to replace a dead one
+ };
+ export const ARACHNID = {
+     scale: 1.25,
++    health: 30,
++    damage: 8, // a bite
+     wander: 1, // tiles a second
++    march: 1.6, // on patrol
+     chase: 2.6,
+-    sight: 8, // tiles at which it goes for the player
+-    leash: 18, // tiles from its nest at which it gives up
++    sight: 9, // tiles at which it goes for the player
++    lose: 20, // tiles at which it gives up
+     reach: 1.2, // tiles at which it attacks
+ };
++// Roaming groups that come in from off screen
++export const PATROL = {
++    first: 20, // seconds before the first
++    every: 75, // seconds between them
++    heat: 0.77, // of that, near a nest or a mission settlement (30% more often)
++    size: [3, 5],
++    near: 20, // tiles from the player that they appear
++    far: 30,
++    despawn: 45, // tiles; one that has not seen the player is removed
++};
++// An arachnid that sees the player calls for help. Kill it to stop the call
++export const BREACH = {
++    call: 2000, // ms the call takes
++    size: 8,
++    near: 6, // tiles from the player that they dig up
++    far: 10,
++    cooldown: 90, // seconds
++    interrupted: 4, // seconds before another may try
++};
++export const MAX_ALIVE = 25;
++
+ const CLEAR = RADIUS + 3; // tiles from a settlement's middle to a nest
+ // Which frames of the sheet do what
+ const FRAMES = 29;
+@@ -33,6 +58,8 @@ const ANIMS = {
+ 
+ export type Nest = { id: string; x: number; y: number }; // in tiles
+ 
++type Point = { x: number; y: number };
++
+ type Arachnid = {
+     sprite: GameObjects.Sprite;
+     shadow: GameObjects.Ellipse;
+@@ -40,6 +67,10 @@ type Arachnid = {
+     y: number;
+     goalX: number;
+     goalY: number;
++    kind: "guard" | "patrol" | "breach";
++    nest?: Nest; // a guard's
++    alert: boolean; // has seen the player
++    health: number;
+     rest: number; // ms before wandering on
+     cooldown: number; // ms before attacking again
+     side: number; // the direction it comes at the player from
+@@ -47,15 +78,31 @@ type Arachnid = {
+ 
+ type Active = {
+     image: GameObjects.Image;
+-    brood: Arachnid[];
+     timer: number;
+ };
+ 
+-// Arachnid nests round the settlements, and what crawls out of them. Listen for
+-// "monster-attack" on the EventBus to hurt the player
++type Call = {
++    caller: Arachnid;
++    left: number; // ms
++    mist: GameObjects.Ellipse;
++    mark: GameObjects.Text;
++};
++
++// Arachnid nests, their guards, patrols and breaches. Listen on the EventBus
++// for "monster-attack", "bug-breach" and "nest-destroyed"
+ export class Monsters {
++    // Says whether a tile is somewhere that draws more patrols
++    hot: (x: number, y: number) => boolean = () => false;
+     private list: Nest[];
+     private active = new Map<Nest, Active>();
++    private bugs: Arachnid[] = [];
++    private damaged = new Map<Nest, number>();
++    private dead = new Set<Nest>();
++    private colliders = new Map<Nest, Collider>();
++    private patrolIn = PATROL.first; // seconds
++    private breachIn = 0;
++    private call: Call | null = null;
++    private wave = 0; // changes when a breach still digging is called off
+ 
+     constructor(
+         private scene: Scene,
+@@ -134,41 +181,107 @@ export class Monsters {
+         return found;
+     }
+ 
+-    // Nests within `range` tiles, for the minimap
++    // Living nests within `range` tiles, for the minimap
+     nests(x: number, y: number, range: number): Nest[] {
+         return this.list.filter(
+-            (n) => Math.abs(n.x - x) <= range && Math.abs(n.y - y) <= range,
++            (n) =>
++                !this.dead.has(n) &&
++                Math.abs(n.x - x) <= range &&
++                Math.abs(n.y - y) <= range,
+         );
+     }
+ 
++    // Shoots whatever is at a point on screen. True if something was there
++    hit(px: number, py: number, damage: number): boolean {
++        for (const bug of this.bugs) {
++            const { sprite } = bug;
++            if (Math.hypot(px - sprite.x, py - (sprite.y - 20)) > 30) continue;
++            bug.health -= damage;
++            bug.alert = true;
++            if (bug.health <= 0) this.kill(bug);
++            else this.flash(sprite);
++            return true;
++        }
++        for (const [nest, { image }] of this.active) {
++            if (Math.hypot(px - image.x, py - (image.y - 50)) > 60) continue;
++            const health = (this.damaged.get(nest) ?? NESTS.health) - damage;
++            this.damaged.set(nest, health);
++            if (health <= 0) this.destroy(nest);
++            else this.flash(image);
++            return true;
++        }
++        return false;
++    }
++
++    // Removes every arachnid, as when the player is brought back to life
++    clear() {
++        for (const bug of [...this.bugs]) this.remove(bug);
++        this.endCall();
++        this.wave++;
++        this.patrolIn = PATROL.first;
++        this.breachIn = BREACH.interrupted;
++    }
++
+     // Call every frame
+     update(player: Player, delta: number) {
++        const ms = Math.min(delta, 100);
+         const position = player.physics.position;
+         const me = toTile(position.x, position.y + 16);
+-        const away = (n: Nest) => Math.hypot(n.x - me.x, n.y - me.y);
+ 
++        this.updateNests(me, ms);
++        this.updatePatrols(me, ms);
++        for (const bug of [...this.bugs]) {
++            // A death part way through removes the rest
++            if (bug.sprite.active) this.think(bug, me, ms);
++        }
++        this.updateBreach(me, ms);
++    }
++
++    private updateNests(me: Point, delta: number) {
+         for (const nest of this.nests(me.x, me.y, NESTS.wake)) {
+-            if (!this.active.has(nest) && away(nest) < NESTS.wake) {
+-                this.active.set(nest, this.wake(nest));
++            if (this.active.has(nest)) continue;
++            if (Math.hypot(nest.x - me.x, nest.y - me.y) >= NESTS.wake) {
++                continue;
++            }
++            this.active.set(nest, this.wake(nest));
++            // Its guards are already about
++            for (let i = this.guards(nest); i < NESTS.guards; i++) {
++                this.fromNest(nest);
+             }
+         }
+ 
+         for (const [nest, active] of this.active) {
+-            if (away(nest) > NESTS.sleep) {
+-                this.putAway(nest, active);
++            if (Math.hypot(nest.x - me.x, nest.y - me.y) > NESTS.sleep) {
++                active.image.destroy();
++                this.active.delete(nest);
++                for (const bug of [...this.bugs]) {
++                    if (bug.nest === nest && !bug.alert) this.remove(bug);
++                }
+                 continue;
+             }
+-            active.timer -= delta;
+-            if (active.timer <= 0 && active.brood.length < NESTS.brood) {
++            if (this.guards(nest) >= NESTS.guards) {
+                 active.timer = NESTS.every;
+-                active.brood.push(this.hatch(nest));
++                continue;
+             }
+-            for (const arachnid of active.brood) {
+-                this.think(arachnid, nest, me, delta);
++            active.timer -= delta;
++            if (active.timer <= 0) {
++                active.timer = NESTS.every;
++                this.fromNest(nest);
+             }
+         }
+     }
+ 
++    private guards(nest: Nest) {
++        return this.bugs.filter((bug) => bug.nest === nest).length;
++    }
++
++    private fromNest(nest: Nest) {
++        if (this.bugs.length >= MAX_ALIVE) return;
++        const x = nest.x + 0.5 + (Math.random() - 0.5) * 3;
++        const y = nest.y + 1.8 + Math.random();
++        this.spawn("guard", x, y, nest);
++    }
++
+     private wake(nest: Nest): Active {
+         const p = toScreen(nest.x + 0.5, nest.y + 0.5);
+         const image = this.scene.add
+@@ -177,20 +290,143 @@ export class Monsters {
+             .setScale(0.8)
+             .setDepth(p.y);
+         // The collider stays; a nest is woken many times
+-        if (!this.solid.has(nest.id)) {
+-            this.solid.add(nest.id);
+-            this.world.createCollider(
+-                ColliderDesc.ball(28).setTranslation(p.x, p.y - 8),
+-            );
++        if (!this.colliders.has(nest)) {
++            const shape = ColliderDesc.ball(28).setTranslation(p.x, p.y - 8);
++            this.colliders.set(nest, this.world.createCollider(shape));
++        }
++        return { image, timer: NESTS.every };
++    }
++
++    private destroy(nest: Nest) {
++        this.dead.add(nest);
++        const { image } = this.active.get(nest)!;
++        this.burst(image.x, image.y - 20, 40);
++        image.destroy();
++        this.active.delete(nest);
++        const collider = this.colliders.get(nest);
++        if (collider) this.world.removeCollider(collider, false);
++        EventBus.emit("nest-destroyed", nest);
++    }
++
++    private updatePatrols(me: Point, delta: number) {
++        const near = this.nests(me.x, me.y, 30).length > 0;
++        const rate = near || this.hot(me.x, me.y) ? 1 / PATROL.heat : 1;
++        this.patrolIn -= (delta / 1000) * rate;
++        if (this.patrolIn > 0) return;
++        this.patrolIn = PATROL.every;
++
++        // From the side the nearest nest is on
++        const away = (n: Nest) => Math.hypot(n.x - me.x, n.y - me.y);
++        const nest = this.list
++            .filter((n) => !this.dead.has(n))
++            .sort((a, b) => away(a) - away(b))[0];
++        let start: Point | null = null;
++        for (let i = 0; i < 24 && !start; i++) {
++            const angle =
++                nest && i < 12
++                    ? Math.atan2(nest.y - me.y, nest.x - me.x) +
++                      (Math.random() - 0.5) * 1.2
++                    : Math.random() * Math.PI * 2;
++            start = this.around(me, angle, PATROL.near, PATROL.far);
++        }
++        if (!start) {
++            this.patrolIn = 5; // nowhere to put it; try again soon
++            return;
++        }
++
++        // Heading past the player, not straight at them
++        const goalX = me.x * 2 - start.x + (Math.random() - 0.5) * 16;
++        const goalY = me.y * 2 - start.y + (Math.random() - 0.5) * 16;
++        const [min, max] = PATROL.size;
++        const size = min + Math.floor(Math.random() * (max - min + 1));
++        for (let i = 0; i < size && this.bugs.length < MAX_ALIVE; i++) {
++            const ox = (Math.random() - 0.5) * 3;
++            const oy = (Math.random() - 0.5) * 3;
++            const bug = this.spawn("patrol", start.x + ox, start.y + oy);
++            bug.goalX = goalX + ox;
++            bug.goalY = goalY + oy;
++        }
++    }
++
++    // A clear spot at some distance from a point
++    private around(from: Point, angle: number, near: number, far: number) {
++        const d = near + Math.random() * (far - near);
++        const x = from.x + Math.cos(angle) * d;
++        const y = from.y + Math.sin(angle) * d;
++        return this.blocked(x, y) ? null : { x, y };
++    }
++
++    private updateBreach(me: Point, delta: number) {
++        const call = this.call;
++        if (call) {
++            call.left -= delta;
++            const { x, y } = call.caller.sprite;
++            const pulse = 1 + Math.sin(this.scene.time.now / 90) * 0.25;
++            call.mist.setPosition(x, y - 20).setScale(pulse);
++            call.mist.setDepth(y + 1);
++            call.mark.setPosition(x, y - 75).setScale(pulse);
++            if (call.left <= 0) {
++                this.endCall();
++                this.breach(me);
++            }
++            return;
+         }
+-        return { image, brood: [], timer: 500 };
++
++        this.breachIn -= delta / 1000;
++        if (this.breachIn > 0) return;
++        const caller = this.bugs.find(
++            (bug) => bug.alert && Math.hypot(me.x - bug.x, me.y - bug.y) > 2,
++        );
++        if (!caller) return;
++        caller.sprite.play("arachnid-idle");
++        this.call = {
++            caller,
++            left: BREACH.call,
++            mist: this.scene.add.ellipse(0, 0, 90, 60, 0xff8c1a, 0.45),
++            mark: this.scene.add
++                .text(0, 0, "!", {
++                    fontSize: "34px",
++                    fontStyle: "bold",
++                    color: "#ffb02e",
++                    stroke: "#000000",
++                    strokeThickness: 5,
++                })
++                .setOrigin(0.5)
++                .setDepth(900_000_000),
++        };
++    }
++
++    private endCall() {
++        this.call?.mist.destroy();
++        this.call?.mark.destroy();
++        this.call = null;
+     }
+ 
+-    private solid = new Set<string>();
++    private breach(me: Point) {
++        this.breachIn = BREACH.cooldown;
++        const wave = this.wave;
++        let holes = 0;
++        for (let i = 0; i < 40 && holes < BREACH.size; i++) {
++            const angle = Math.random() * Math.PI * 2;
++            const spot = this.around(me, angle, BREACH.near, BREACH.far);
++            if (!spot) continue;
++            // They dig up one after another
++            this.scene.time.delayedCall(holes++ * 250, () => {
++                if (wave !== this.wave || this.bugs.length >= MAX_ALIVE) return;
++                const bug = this.spawn("breach", spot.x, spot.y);
++                bug.alert = true;
++                this.burst(bug.sprite.x, bug.sprite.y, 24);
++            });
++        }
++        EventBus.emit("bug-breach");
++    }
+ 
+-    private hatch(nest: Nest): Arachnid {
+-        const x = nest.x + 0.5 + (Math.random() - 0.5) * 2;
+-        const y = nest.y + 1.8;
++    private spawn(
++        kind: Arachnid["kind"],
++        x: number,
++        y: number,
++        nest?: Nest,
++    ) {
+         const shadow = this.scene.add
+             .ellipse(0, 0, 48, 20, 0x000000, 0.3)
+             .setDepth(-500_000);
+@@ -198,84 +434,99 @@ export class Monsters {
+             .sprite(0, 0, "arachnid", 0)
+             .setOrigin(0.5, 0.88)
+             .setScale(ARACHNID.scale);
+-        const arachnid = {
++        const bug: Arachnid = {
+             sprite,
+             shadow,
+             x,
+             y,
+             goalX: x,
+             goalY: y,
++            kind,
++            nest,
++            alert: false,
++            health: ARACHNID.health,
+             rest: 0,
+             cooldown: 0,
+             side: Math.random() * Math.PI * 2,
+         };
+-        this.place(arachnid);
+-        return arachnid;
++        this.place(bug);
++        this.bugs.push(bug);
++        return bug;
+     }
+ 
+-    private think(
+-        a: Arachnid,
+-        nest: Nest,
+-        me: { x: number; y: number },
+-        delta: number,
+-    ) {
++    private think(a: Arachnid, me: Point, delta: number) {
++        const toPlayer = Math.hypot(me.x - a.x, me.y - a.y);
++        if (toPlayer < ARACHNID.sight) a.alert = true;
++        else if (toPlayer > ARACHNID.lose * (a.kind === "breach" ? 2 : 1)) {
++            a.alert = false;
++        }
++        if (!a.alert && a.kind !== "guard" && toPlayer > PATROL.despawn) {
++            this.remove(a);
++            return;
++        }
++
+         a.cooldown -= delta;
+         a.rest -= delta;
++        // Stands still while calling
++        if (this.call?.caller === a) return;
+         const attacking =
+             a.sprite.anims.currentAnim?.key === "arachnid-attack" &&
+             a.sprite.anims.isPlaying;
+         if (attacking) return;
+ 
+-        const toPlayer = Math.hypot(me.x - a.x, me.y - a.y);
+-        const hunting =
+-            toPlayer < ARACHNID.sight &&
+-            Math.hypot(me.x - nest.x, me.y - nest.y) < ARACHNID.leash;
+-
+-        if (hunting && toPlayer < ARACHNID.reach) {
++        if (a.alert && toPlayer < ARACHNID.reach) {
+             if (a.cooldown <= 0) {
+                 a.cooldown = 1200;
+                 a.sprite.play("arachnid-attack");
+                 a.sprite.once(Animations.Events.ANIMATION_COMPLETE, () =>
+                     a.sprite.play("arachnid-idle"),
+                 );
+-                EventBus.emit("monster-attack", { type: "arachnid" });
++                EventBus.emit("monster-attack", {
++                    type: "arachnid",
++                    damage: ARACHNID.damage,
++                });
+             }
+             return;
+         }
+ 
+-        if (hunting) {
++        const arrived = Math.hypot(a.goalX - a.x, a.goalY - a.y) < 0.3;
++        if (a.alert) {
+             // Each to its own side, so they don't pile up
+             a.goalX = me.x + Math.cos(a.side) * 0.8;
+             a.goalY = me.y + Math.sin(a.side) * 0.8;
+-        } else if (
+-            a.rest <= 0 &&
+-            Math.hypot(a.goalX - a.x, a.goalY - a.y) < 0.2
+-        ) {
+-            a.goalX = nest.x + (Math.random() - 0.5) * 10;
+-            a.goalY = nest.y + (Math.random() - 0.5) * 10;
++        } else if (a.rest <= 0 && arrived) {
++            // Guards stay by their nest; a patrol that is there drifts on
++            const home = a.nest ?? a;
++            a.goalX = home.x + (Math.random() - 0.5) * 10;
++            a.goalY = home.y + (Math.random() - 0.5) * 10;
+             a.rest = 1000 + Math.random() * 3000;
+         }
+ 
+         const dx = a.goalX - a.x;
+         const dy = a.goalY - a.y;
+         const far = Math.hypot(dx, dy);
+-        if (far < 0.2) {
++        if (far < 0.3) {
+             a.sprite.play("arachnid-idle", true);
+             return;
+         }
+-        const speed = hunting ? ARACHNID.chase : ARACHNID.wander;
++        const speed = a.alert
++            ? ARACHNID.chase
++            : a.kind === "patrol"
++              ? ARACHNID.march
++              : ARACHNID.wander;
+         const step = Math.min(far, (speed * delta) / 1000);
+-        const x = a.x + (dx / far) * step;
+-        const y = a.y + (dy / far) * step;
+-        // Stays out of water and settlements. There is no path finding yet
+-        if (
+-            this.ground.isWater(Math.floor(x), Math.floor(y)) ||
+-            this.pois.paved(Math.floor(x), Math.floor(y))
+-        ) {
+-            a.goalX = a.x;
+-            a.goalY = a.y;
+-            a.sprite.play("arachnid-idle", true);
+-            return;
++        let x = a.x + (dx / far) * step;
++        let y = a.y + (dy / far) * step;
++        // No path finding yet: slide along whatever is in the way
++        if (this.blocked(x, y)) {
++            if (!this.blocked(x, a.y)) y = a.y;
++            else if (!this.blocked(a.x, y)) x = a.x;
++            else {
++                a.goalX = a.x;
++                a.goalY = a.y;
++                a.sprite.play("arachnid-idle", true);
++                return;
++            }
+         }
+         a.x = x;
+         a.y = y;
+@@ -284,18 +535,63 @@ export class Monsters {
+         this.place(a);
+     }
+ 
++    // Water or a building
++    private blocked(x: number, y: number) {
++        const tx = Math.floor(x);
++        const ty = Math.floor(y);
++        if (this.ground.isWater(tx, ty)) return true;
++        const site = this.pois.peek(tx, ty);
++        if (!site) return false;
++        const [i, j] = [tx - site.x, ty - site.y];
++        return inside(i, j) && site.layout.cells[at(i, j)] === BUILT;
++    }
++
+     private place({ sprite, shadow, x, y }: Arachnid) {
+         const p = toScreen(x, y);
+         sprite.setPosition(p.x, p.y).setDepth(p.y);
+         shadow.setPosition(p.x, p.y - 4);
+     }
+ 
+-    private putAway(nest: Nest, { image, brood }: Active) {
+-        image.destroy();
+-        for (const { sprite, shadow } of brood) {
+-            sprite.destroy();
+-            shadow.destroy();
++    private flash(target: GameObjects.Sprite | GameObjects.Image) {
++        target.setTint(0xff5555);
++        this.scene.time.delayedCall(80, () => {
++            if (target.active) target.clearTint();
++        });
++    }
++
++    // Bits flying up, for a death or a breach
++    private burst(x: number, y: number, size: number) {
++        for (let i = 0; i < 6; i++) {
++            const bit = this.scene.add
++                .circle(x, y, size / 6, 0x6b4a32)
++                .setDepth(y + 2);
++            const angle = (i / 6) * Math.PI * 2;
++            this.scene.tweens.add({
++                targets: bit,
++                x: x + Math.cos(angle) * size,
++                y: y + Math.sin(angle) * size * 0.5 - size / 3,
++                alpha: 0,
++                duration: 350,
++                onComplete: () => bit.destroy(),
++            });
+         }
+-        this.active.delete(nest);
++    }
++
++    private kill(bug: Arachnid) {
++        this.burst(bug.sprite.x, bug.sprite.y - 16, 30);
++        if (this.call?.caller === bug) {
++            this.endCall();
++            this.breachIn = BREACH.interrupted;
++        }
++        this.remove(bug);
++    }
++
++    private remove(bug: Arachnid) {
++        const index = this.bugs.indexOf(bug);
++        if (index < 0) return;
++        this.bugs.splice(index, 1);
++        if (this.call?.caller === bug) this.endCall();
++        bug.sprite.destroy();
++        bug.shadow.destroy();
+     }
+ }
+diff --git a/src/game/scenes/Game.ts b/src/game/scenes/Game.ts
+index 1585456..d2b00c8 100644
+--- a/src/game/scenes/Game.ts
++++ b/src/game/scenes/Game.ts
+@@ -23,6 +23,7 @@ import { MissionArea } from "../game-objects/mission/MissionArea";
+ import { Interact } from "../game-objects/utils/Interact";
+ import { Minimap } from "../game-objects/utils/Minimap";
+ import { Monsters } from "../game-objects/monsters/Monsters";
++import { Combat } from "../game-objects/combat/Combat";
+ 
+ export class Game extends Scene {
+     playerInput: PlayerInput;
+@@ -37,6 +38,7 @@ export class Game extends Scene {
+     interact: Interact;
+     minimap: Minimap;
+     monsters: Monsters;
++    combat: Combat;
+     mission: MissionArea;
+     trees: IsoFoliage;
+     bushes: IsoFoliage;
+@@ -90,6 +92,13 @@ export class Game extends Scene {
+         );
+ 
+         this.playerInput = new PlayerInput(this);
++        this.combat = new Combat(
++            this,
++            this.player,
++            this.monsters,
++            this.pois,
++            this.mission,
++        );
+ 
+         this.cameras.main.startFollow(this.player.body);
+         this.profiler = new Profiler(this);
+@@ -120,6 +129,7 @@ export class Game extends Scene {
+         this.mission.update();
+         profiler.time("monsters", () => {
+             this.monsters.update(this.player, delta);
++            this.combat.update(delta);
+         });
+         profiler.time("pois", () => {
+             this.pois.update(this.player.body);

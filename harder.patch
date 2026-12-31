@@ -1,0 +1,81 @@
+diff --git a/src/game/game-objects/combat/Combat.ts b/src/game/game-objects/combat/Combat.ts
+index 89f15b4..c961c21 100644
+--- a/src/game/game-objects/combat/Combat.ts
++++ b/src/game/game-objects/combat/Combat.ts
+@@ -18,8 +18,8 @@ export const GUN = {
+ };
+ export const HEALTH = {
+     max: 100,
+-    regen: 6, // a second
+-    delay: 5000, // ms without being hurt before it comes back
++    regen: 4, // a second
++    delay: 8000, // ms without being hurt before it comes back
+ };
+ const HEIGHT = 12; // of the gun above the middle of the player, in pixels
+ const DROP = 28; // and above the ground
+diff --git a/src/game/game-objects/monsters/Monsters.ts b/src/game/game-objects/monsters/Monsters.ts
+index 30389b7..5cd15ce 100644
+--- a/src/game/game-objects/monsters/Monsters.ts
++++ b/src/game/game-objects/monsters/Monsters.ts
+@@ -12,26 +12,26 @@ export const NESTS = {
+     health: 200,
+     wake: 18, // tiles from a nest at which it puts out guards
+     sleep: 32, // and at which it goes quiet again
+-    guards: 3, // at a time
+-    every: 8000, // ms to replace a dead one
++    guards: 4, // at a time
++    every: 5000, // ms to replace a dead one
+ };
+ export const ARACHNID = {
+     scale: 1.25,
+-    health: 30,
+-    damage: 8, // a bite
++    health: 40,
++    damage: 12, // a bite
+     wander: 1, // tiles a second
+     march: 1.6, // on patrol
+-    chase: 2.6,
+-    sight: 9, // tiles at which it goes for the player
++    chase: 3.6,
++    sight: 11, // tiles at which it goes for the player
+     lose: 20, // tiles at which it gives up
+     reach: 1.2, // tiles at which it attacks
+ };
+ // Roaming groups that come in from off screen
+ export const PATROL = {
+-    first: 20, // seconds before the first
+-    every: 75, // seconds between them
++    first: 10, // seconds before the first
++    every: 40, // seconds between them
+     heat: 0.77, // of that, near a nest or a mission settlement (30% more often)
+-    size: [3, 5],
++    size: [5, 8],
+     near: 20, // tiles from the player that they appear
+     far: 30,
+     despawn: 45, // tiles; one that has not seen the player is removed
+@@ -39,13 +39,13 @@ export const PATROL = {
+ // An arachnid that sees the player calls for help. Kill it to stop the call
+ export const BREACH = {
+     call: 2000, // ms the call takes
+-    size: 8,
++    size: 12,
+     near: 6, // tiles from the player that they dig up
+     far: 10,
+-    cooldown: 90, // seconds
++    cooldown: 45, // seconds
+     interrupted: 4, // seconds before another may try
+ };
+-export const MAX_ALIVE = 25;
++export const MAX_ALIVE = 40;
+ 
+ const CLEAR = RADIUS + 3; // tiles from a settlement's middle to a nest
+ // Which frames of the sheet do what
+@@ -476,7 +476,7 @@ export class Monsters {
+ 
+         if (a.alert && toPlayer < ARACHNID.reach) {
+             if (a.cooldown <= 0) {
+-                a.cooldown = 1200;
++                a.cooldown = 900;
+                 a.sprite.play("arachnid-attack");
+                 a.sprite.once(Animations.Events.ANIMATION_COMPLETE, () =>
+                     a.sprite.play("arachnid-idle"),

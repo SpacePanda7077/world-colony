@@ -1,0 +1,772 @@
+diff --git a/src/game/game-objects/combat/Combat.ts b/src/game/game-objects/combat/Combat.ts
+index c961c21..7499c23 100644
+--- a/src/game/game-objects/combat/Combat.ts
++++ b/src/game/game-objects/combat/Combat.ts
+@@ -6,13 +6,16 @@ import { Monsters } from "../monsters/Monsters";
+ import { IsoPois } from "../pro-gen/iso/pois";
+ import { BUILT, at, inside } from "../pro-gen/iso/poi-layout";
+ import { toTile } from "../pro-gen/iso/config";
++import { Sfx } from "./Sfx";
+ 
+ export const GUN = {
+     damage: 10,
+     rate: 8, // shots a second
+     speed: 900, // pixels a second
+     range: 520, // pixels
+-    spread: 0.05, // radians either way
++    spread: 0.03, // radians either way, on the first shot
++    bloom: 0.012, // added by each shot
++    worst: 0.14, // as wide as it gets
+     magazine: 30,
+     reload: 1600, // ms
+ };
+@@ -21,6 +24,23 @@ export const HEALTH = {
+     regen: 4, // a second
+     delay: 8000, // ms without being hurt before it comes back
+ };
++// How fast the player moves, as a share of normal
++export const SLOW = {
++    firing: 0.45,
++    reloading: 0.75,
++    staggered: 0.4,
++    hurt: 0.8, // while health is low
++};
++// What a bite does to the body
++export const IMPACT = {
++    knock: 360, // pixels a second, away from it
++    stagger: 350, // ms
++    hits: 3, // this many within `within` ms knock the player down
++    within: 1300,
++    down: 800, // ms on the ground
++    safe: 2500, // ms after that before it can happen again
++};
++const LOW = 35; // health
+ const HEIGHT = 12; // of the gun above the middle of the player, in pixels
+ const DROP = 28; // and above the ground
+ 
+@@ -44,6 +64,27 @@ export class Combat {
+     private gun: GameObjects.Rectangle;
+     private bar: GameObjects.Graphics;
+     private label: GameObjects.Text;
++    private cross: GameObjects.Graphics;
++    private blood: GameObjects.Graphics;
++    private sfx = new Sfx();
++    private speed: number;
++    private color: number;
++    private bloom = 0;
++    private kick = 0; // how far the gun is thrown back
++    private jolt = { x: 0, y: 0 }; // and the camera
++    private lean = { x: 0, y: 0 }; // the camera looks towards the aim
++    private stagger = 0; // ms
++    private down = 0; // ms
++    private safe = 0; // ms
++    private slow = 1;
++    private recent: number[] = []; // when the last bites landed
++    private clock = 0;
++    private flash = 0; // ms the body stays white
++    private pain = 0; // 0 to 1, of red round the screen
++    private from = 0; // the direction of the last bite
++    private marker = 0; // ms the hit marker shows
++    private killed = false;
++    private beat = 0;
+     private notice: GameObjects.Text;
+ 
+     constructor(
+@@ -73,12 +114,21 @@ export class Combat {
+             .setOrigin(0.5)
+             .setVisible(false);
+         monsters.hot = (x, y) => mission.near(x, y, 40);
++        this.blood = hud(scene.add.graphics());
++        this.cross = hud(scene.add.graphics());
++        this.speed = player.physics.speed;
++        this.color = player.body.fillColor;
++        scene.input.setDefaultCursor("none");
+ 
+         // Not when the press is on a button
+         scene.input.on("pointerdown", this.press);
+         scene.input.on("pointerup", this.release);
+         scene.input.on("pointerupoutside", this.release);
+         scene.input.keyboard!.on("keydown-R", this.reload);
++        scene.input.keyboard!.on("keydown-N", () => {
++            this.sfx.muted = !this.sfx.muted;
++        });
++        scene.input.keyboard!.on("keydown", () => this.sfx.wake());
+         EventBus.on("monster-attack", this.hurt);
+         EventBus.on("bug-breach", this.warn);
+         const off = () => {
+@@ -90,6 +140,7 @@ export class Combat {
+     }
+ 
+     private press = (_: Input.Pointer, over: GameObjects.GameObject[]) => {
++        this.sfx.wake();
+         this.holding = over.length === 0;
+     };
+ 
+@@ -100,6 +151,7 @@ export class Combat {
+     private reload = () => {
+         if (this.reloading > 0 || this.ammo === GUN.magazine) return;
+         this.reloading = GUN.reload;
++        this.sfx.click(500);
+     };
+ 
+     private say(text: string) {
+@@ -113,15 +165,54 @@ export class Combat {
+ 
+     private warn = () => this.say("BUG BREACH");
+ 
+-    private hurt = ({ damage }: { damage: number }) => {
++    private hurt = ({
++        damage,
++        x,
++        y,
++    }: {
++        damage: number;
++        x?: number;
++        y?: number;
++    }) => {
+         this.health -= damage;
+         this.unhurt = 0;
+-        this.scene.cameras.main.shake(100, 0.004);
++        this.pain = 1;
++        this.flash = 90;
++        this.sfx.hurt();
++        this.scene.cameras.main.shake(160, 0.009);
++
++        // Thrown away from what bit
++        const body = this.player.body;
++        this.from = Math.atan2((y ?? body.y) - body.y, (x ?? body.x) - body.x);
++        const push = this.player.physics.push;
++        push.x -= Math.cos(this.from) * IMPACT.knock;
++        push.y -= Math.sin(this.from) * IMPACT.knock;
++        const force = Math.hypot(push.x, push.y);
++        const most = IMPACT.knock * 2;
++        if (force > most) {
++            push.x *= most / force;
++            push.y *= most / force;
++        }
++        this.stagger = IMPACT.stagger;
++        this.bloom = GUN.worst - GUN.spread; // aim is thrown off
++        this.spray(body.x, body.y, this.from + Math.PI);
++
++        this.recent = this.recent.filter((t) => this.clock - t < IMPACT.within);
++        this.recent.push(this.clock);
++        if (this.recent.length >= IMPACT.hits && this.safe <= 0) {
++            this.recent = [];
++            this.down = IMPACT.down;
++            this.safe = IMPACT.down + IMPACT.safe;
++            this.scene.cameras.main.shake(300, 0.016);
++        }
+         if (this.health > 0) return;
+ 
+         this.health = HEALTH.max;
+         this.ammo = GUN.magazine;
+         this.reloading = 0;
++        this.down = this.stagger = this.pain = 0;
++        this.recent = [];
++        push.x = push.y = 0;
+         this.monsters.clear();
+         this.mission.moveTo(this.mission.nearest());
+         this.say("YOU DIED");
+@@ -131,28 +222,39 @@ export class Combat {
+     // Call every frame
+     update(delta: number) {
+         const ms = Math.min(delta, 100);
+-        const { x } = this.player.body;
+-        const hand = { x, y: this.player.physics.position.y - HEIGHT };
++        this.clock += ms;
++        this.stagger -= ms;
++        this.down -= ms;
++        this.safe -= ms;
++        this.flash -= ms;
++        this.marker -= ms;
++
++        const body = this.player.body;
++        const hand = {
++            x: body.x,
++            y: this.player.physics.position.y - HEIGHT,
++        };
+         const pointer = this.scene.input.activePointer;
+-        const target = this.scene.cameras.main.getWorldPoint(
+-            pointer.x,
+-            pointer.y,
+-        );
++        const camera = this.scene.cameras.main;
++        const target = camera.getWorldPoint(pointer.x, pointer.y);
+         const angle = Math.atan2(target.y - hand.y, target.x - hand.x);
+-        this.gun
+-            .setPosition(hand.x, hand.y)
+-            .setRotation(angle)
+-            .setDepth(this.player.body.depth + (Math.sin(angle) < 0 ? -1 : 2));
++        const firing = this.holding && pointer.isDown && this.down <= 0;
+ 
+         this.wait -= ms;
+         if (this.reloading > 0) {
+             this.reloading -= ms;
+-            if (this.reloading <= 0) this.ammo = GUN.magazine;
+-        } else if (this.holding && pointer.isDown && this.wait <= 0) {
++            if (this.reloading <= 0) {
++                this.ammo = GUN.magazine;
++                this.sfx.click(900);
++            }
++        } else if (firing && this.wait <= 0) {
+             this.wait = 1000 / GUN.rate;
+             this.fire(hand, angle);
+         }
+ 
++        this.move(firing, ms);
++        this.pose(hand, angle, ms);
++        this.aim(pointer, ms);
+         this.fly(ms);
+ 
+         this.unhurt += ms;
+@@ -160,14 +262,108 @@ export class Combat {
+             const healed = this.health + (HEALTH.regen * ms) / 1000;
+             this.health = Math.min(HEALTH.max, healed);
+         }
++        if (this.health <= LOW && (this.beat -= ms) <= 0) {
++            this.beat = 800;
++            this.sfx.heartbeat();
++        }
++        this.bleed(ms);
+         this.draw();
+     }
+ 
++    // Shooting and being bitten slow the player down
++    private move(firing: boolean, delta: number) {
++        let slow = 1;
++        if (firing && this.reloading <= 0) slow = SLOW.firing;
++        else if (this.reloading > 0) slow = SLOW.reloading;
++        if (this.stagger > 0) slow = Math.min(slow, SLOW.staggered);
++        if (this.health <= LOW) slow *= SLOW.hurt;
++        // Eases between speeds, so it feels like weight
++        this.slow += (slow - this.slow) * Math.min(1, delta / 90);
++        this.player.physics.speed =
++            this.down > 0 ? 0 : this.speed * this.slow;
++    }
++
++    // The body and gun
++    private pose(
++        hand: { x: number; y: number },
++        angle: number,
++        delta: number,
++    ) {
++        const body = this.player.body;
++        body.setFillStyle(this.flash > 0 ? 0xffffff : this.color);
++        // Flat on the ground, then up again
++        body.setRotation(this.down > 0 ? Math.PI / 2 : 0);
++
++        this.kick *= Math.exp(-delta / 45);
++        this.gun
++            .setVisible(this.down <= 0)
++            .setPosition(
++                hand.x - Math.cos(angle) * this.kick,
++                hand.y - Math.sin(angle) * this.kick,
++            )
++            .setRotation(angle)
++            .setDepth(body.depth + (Math.sin(angle) < 0 ? -1 : 2));
++    }
++
++    // The crosshair, and the camera
++    private aim(pointer: Input.Pointer, delta: number) {
++        this.bloom *= Math.exp(-delta / 220);
++        const fade = Math.exp(-delta / 70);
++        this.jolt.x *= fade;
++        this.jolt.y *= fade;
++        const { width, height } = this.scene.scale;
++        const reach = Math.min(1, delta / 160);
++        const toX = ((pointer.x - width / 2) / width) * 90;
++        const toY = ((pointer.y - height / 2) / height) * 70;
++        this.lean.x += (toX - this.lean.x) * reach;
++        this.lean.y += (toY - this.lean.y) * reach;
++        // The offset is taken away from where the camera looks
++        this.scene.cameras.main.setFollowOffset(
++            Math.round(-this.lean.x - this.jolt.x),
++            Math.round(-this.lean.y - this.jolt.y),
++        );
++
++        const gap = 6 + (this.bloom + GUN.spread) * 140;
++        const { x, y } = pointer;
++        this.cross.clear().lineStyle(2, 0xffffff, 0.9);
++        for (const [dx, dy] of [
++            [1, 0],
++            [-1, 0],
++            [0, 1],
++            [0, -1],
++        ]) {
++            this.cross.lineBetween(
++                x + dx * gap,
++                y + dy * gap,
++                x + dx * (gap + 7),
++                y + dy * (gap + 7),
++            );
++        }
++        this.cross.fillStyle(0xffffff).fillCircle(x, y, 1.5);
++        if (this.marker > 0) {
++            this.cross.lineStyle(3, this.killed ? 0xff3b30 : 0xffffff);
++            for (const [dx, dy] of [
++                [1, 1],
++                [-1, 1],
++                [1, -1],
++                [-1, -1],
++            ]) {
++                this.cross.lineBetween(
++                    x + dx * 5,
++                    y + dy * 5,
++                    x + dx * 12,
++                    y + dy * 12,
++                );
++            }
++        }
++    }
++
+     private fire(hand: { x: number; y: number }, angle: number) {
+-        const aim = angle + (Math.random() - 0.5) * 2 * GUN.spread;
++        const spread = GUN.spread + this.bloom;
++        const aim = angle + (Math.random() - 0.5) * 2 * spread;
+         const [cos, sin] = [Math.cos(aim), Math.sin(aim)];
+         const line = this.scene.add
+-            .rectangle(hand.x + cos * 26, hand.y + sin * 26, 14, 3, 0xffe27a)
++            .rectangle(hand.x + cos * 30, hand.y + sin * 30, 24, 3, 0xffe27a)
+             .setRotation(aim);
+         this.bullets.push({
+             line,
+@@ -175,10 +371,36 @@ export class Combat {
+             vy: sin * GUN.speed,
+             left: GUN.range,
+         });
++
++        this.bloom = Math.min(GUN.worst - GUN.spread, this.bloom + GUN.bloom);
++        this.kick = 7;
++        this.jolt.x = -cos * 5;
++        this.jolt.y = -sin * 5;
++        this.scene.cameras.main.shake(60, 0.0018);
++        this.sfx.shot();
++
++        const depth = this.player.body.depth + 3;
+         const flash = this.scene.add
+-            .circle(line.x, line.y, 7, 0xfff3b0)
+-            .setDepth(this.player.body.depth + 3);
+-        this.scene.time.delayedCall(40, () => flash.destroy());
++            .star(line.x, line.y, 5, 4, 14, 0xfff3b0)
++            .setRotation(Math.random() * Math.PI)
++            .setDepth(depth);
++        this.scene.time.delayedCall(45, () => flash.destroy());
++
++        // The spent case
++        const shell = this.scene.add
++            .rectangle(hand.x, hand.y, 5, 3, 0xd9a441)
++            .setDepth(depth);
++        const side = cos < 0 ? 1 : -1;
++        this.scene.tweens.add({
++            targets: shell,
++            x: hand.x + side * (18 + Math.random() * 16),
++            y: { value: hand.y + DROP, ease: "Bounce.Out" },
++            angle: 360 * side,
++            duration: 380,
++            onComplete: () =>
++                this.scene.time.delayedCall(900, () => shell.destroy()),
++        });
++
+         if (--this.ammo === 0) this.reload();
+     }
+ 
+@@ -192,11 +414,25 @@ export class Combat {
+                 line.x += (vx * delta) / 1000 / steps;
+                 line.y += (vy * delta) / 1000 / steps;
+                 bullet.left -= travel / steps;
+-                if (
+-                    bullet.left <= 0 ||
+-                    this.walled(line.x, line.y + DROP) ||
+-                    this.monsters.hit(line.x, line.y, GUN.damage)
+-                ) {
++                if (this.walled(line.x, line.y + DROP)) {
++                    this.spray(line.x, line.y, Math.atan2(-vy, -vx), 0xffd166);
++                    line.destroy();
++                    return false;
++                }
++                const result = this.monsters.hit(
++                    line.x,
++                    line.y,
++                    GUN.damage,
++                    vx / GUN.speed,
++                    vy / GUN.speed,
++                );
++                if (result) {
++                    this.marker = result === "kill" ? 220 : 90;
++                    this.killed = result === "kill";
++                    if (this.killed) this.sfx.kill();
++                    else this.sfx.hit();
++                }
++                if (result || bullet.left <= 0) {
+                     line.destroy();
+                     return false;
+                 }
+@@ -206,6 +442,59 @@ export class Combat {
+         });
+     }
+ 
++    // Drops or sparks thrown one way
++    private spray(x: number, y: number, angle: number, color = 0xd7263d) {
++        for (let i = 0; i < 5; i++) {
++            const drop = this.scene.add
++                .circle(x, y, 2 + Math.random() * 2, color)
++                .setDepth(y + 60);
++            const a = angle + (Math.random() - 0.5) * 1.4;
++            const far = 16 + Math.random() * 26;
++            this.scene.tweens.add({
++                targets: drop,
++                x: x + Math.cos(a) * far,
++                y: y + Math.sin(a) * far,
++                alpha: 0,
++                duration: 240,
++                onComplete: () => drop.destroy(),
++            });
++        }
++    }
++
++    // Red round the edges, and an arc towards whatever bit
++    private bleed(delta: number) {
++        this.pain *= Math.exp(-delta / 260);
++        const low = this.health <= LOW ? 0.45 : 0;
++        const strength = Math.max(this.pain, low);
++        this.blood.clear();
++        if (strength < 0.02) return;
++
++        const { width, height } = this.scene.scale;
++        for (let i = 0; i < 8; i++) {
++            const inset = i * 9 + 4.5;
++            this.blood
++                .lineStyle(9, 0xc1121f, strength * 0.55 * (1 - i / 8))
++                .strokeRect(
++                    inset,
++                    inset,
++                    width - inset * 2,
++                    height - inset * 2,
++                );
++        }
++        if (this.pain < 0.05) return;
++        this.blood
++            .lineStyle(10, 0xff2d3f, this.pain)
++            .beginPath()
++            .arc(
++                width / 2,
++                height / 2,
++                95,
++                this.from - 0.45,
++                this.from + 0.45,
++            )
++            .strokePath();
++    }
++
+     // Is there a building on the ground here?
+     private walled(px: number, py: number) {
+         const tile = toTile(px, py);
+@@ -224,12 +513,12 @@ export class Combat {
+             .clear()
+             .fillStyle(0x000000, 0.7)
+             .fillRect(12, y, full + 4, 18)
+-            .fillStyle(this.health > 35 ? 0x46d160 : 0xe5383b)
++            .fillStyle(this.health > LOW ? 0x46d160 : 0xe5383b)
+             .fillRect(14, y + 2, (full * this.health) / HEALTH.max, 14);
+         const ammo =
+             this.reloading > 0
+                 ? "Reloading..."
+-                : `Ammo ${this.ammo}/${GUN.magazine}  (R)`;
++                : `Ammo ${this.ammo}/${GUN.magazine}  (R reload, N mute)`;
+         this.label.setPosition(12, y - 30);
+         if (this.label.text !== ammo) this.label.setText(ammo);
+     }
+diff --git a/src/game/game-objects/combat/Sfx.ts b/src/game/game-objects/combat/Sfx.ts
+new file mode 100644
+index 0000000..937f5e9
+--- /dev/null
++++ b/src/game/game-objects/combat/Sfx.ts
+@@ -0,0 +1,91 @@
++// Sound effects made in code, so no audio files are needed. Swap them for
++// recordings later
++export class Sfx {
++    muted = false;
++    private context?: AudioContext;
++    private noiseBuffer?: AudioBuffer;
++
++    // Browsers only allow sound after a press, so call this from one
++    wake() {
++        if (!this.context) {
++            this.context = new AudioContext();
++            const length = this.context.sampleRate;
++            this.noiseBuffer = this.context.createBuffer(1, length, length);
++            const data = this.noiseBuffer.getChannelData(0);
++            for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
++        }
++        if (this.context.state === "suspended") void this.context.resume();
++    }
++
++    shot() {
++        this.noise(0.12, 2400, 300, 0.25);
++        this.tone(160, 50, 0.1, 0.3, "square");
++    }
++
++    hit() {
++        this.noise(0.07, 900, 200, 0.2);
++    }
++
++    kill() {
++        this.noise(0.25, 700, 80, 0.3);
++        this.tone(220, 40, 0.2, 0.15, "sawtooth");
++    }
++
++    hurt() {
++        this.tone(130, 45, 0.25, 0.45, "triangle");
++        this.noise(0.15, 500, 100, 0.3);
++    }
++
++    click(pitch: number) {
++        this.tone(pitch, pitch / 2, 0.05, 0.2, "square");
++    }
++
++    heartbeat() {
++        this.tone(70, 40, 0.12, 0.5, "sine");
++    }
++
++    private gain(level: number, seconds: number) {
++        const context = this.context!;
++        const gain = context.createGain();
++        const now = context.currentTime;
++        gain.gain.setValueAtTime(level, now);
++        gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
++        gain.connect(context.destination);
++        return gain;
++    }
++
++    private tone(
++        from: number,
++        to: number,
++        seconds: number,
++        level: number,
++        type: OscillatorType,
++    ) {
++        const context = this.context;
++        if (!context || this.muted) return;
++        const oscillator = context.createOscillator();
++        const now = context.currentTime;
++        oscillator.type = type;
++        oscillator.frequency.setValueAtTime(from, now);
++        oscillator.frequency.exponentialRampToValueAtTime(to, now + seconds);
++        oscillator.connect(this.gain(level, seconds));
++        oscillator.start(now);
++        oscillator.stop(now + seconds);
++    }
++
++    // A burst of hiss that gets duller as it fades
++    private noise(seconds: number, from: number, to: number, level: number) {
++        const context = this.context;
++        if (!context || this.muted) return;
++        const source = context.createBufferSource();
++        source.buffer = this.noiseBuffer!;
++        const filter = context.createBiquadFilter();
++        const now = context.currentTime;
++        filter.type = "lowpass";
++        filter.frequency.setValueAtTime(from, now);
++        filter.frequency.exponentialRampToValueAtTime(to, now + seconds);
++        source.connect(filter).connect(this.gain(level, seconds));
++        source.start(now, Math.random() * 0.5);
++        source.stop(now + seconds);
++    }
++}
+diff --git a/src/game/game-objects/monsters/Monsters.ts b/src/game/game-objects/monsters/Monsters.ts
+index 5cd15ce..edadccb 100644
+--- a/src/game/game-objects/monsters/Monsters.ts
++++ b/src/game/game-objects/monsters/Monsters.ts
+@@ -73,6 +73,7 @@ type Arachnid = {
+     health: number;
+     rest: number; // ms before wandering on
+     cooldown: number; // ms before attacking again
++    stun: number; // ms left reeling from a hit
+     side: number; // the direction it comes at the player from
+ };
+ 
+@@ -102,6 +103,7 @@ export class Monsters {
+     private patrolIn = PATROL.first; // seconds
+     private breachIn = 0;
+     private call: Call | null = null;
++    private me: Point = { x: 0, y: 0 };
+     private wave = 0; // changes when a breach still digging is called off
+ 
+     constructor(
+@@ -191,26 +193,43 @@ export class Monsters {
+         );
+     }
+ 
+-    // Shoots whatever is at a point on screen. True if something was there
+-    hit(px: number, py: number, damage: number): boolean {
++    // Shoots whatever is at a point on screen, with a shot travelling along
++    // (dx, dy). Says what it did, or null if nothing was there
++    hit(
++        px: number,
++        py: number,
++        damage: number,
++        dx = 0,
++        dy = 0,
++    ): "hit" | "kill" | null {
+         for (const bug of this.bugs) {
+             const { sprite } = bug;
+             if (Math.hypot(px - sprite.x, py - (sprite.y - 20)) > 30) continue;
+             bug.health -= damage;
+             bug.alert = true;
+-            if (bug.health <= 0) this.kill(bug);
+-            else this.flash(sprite);
+-            return true;
++            this.splat(px, py, dx, dy);
++            if (bug.health <= 0) {
++                this.stain(sprite.x, sprite.y);
++                this.kill(bug);
++                return "kill";
++            }
++            this.flash(sprite);
++            this.flinch(bug, dx, dy);
++            return "hit";
+         }
+         for (const [nest, { image }] of this.active) {
+             if (Math.hypot(px - image.x, py - (image.y - 50)) > 60) continue;
+             const health = (this.damaged.get(nest) ?? NESTS.health) - damage;
+             this.damaged.set(nest, health);
+-            if (health <= 0) this.destroy(nest);
+-            else this.flash(image);
+-            return true;
++            this.splat(px, py, dx, dy);
++            if (health <= 0) {
++                this.destroy(nest);
++                return "kill";
++            }
++            this.flash(image);
++            return "hit";
+         }
+-        return false;
++        return null;
+     }
+ 
+     // Removes every arachnid, as when the player is brought back to life
+@@ -227,6 +246,7 @@ export class Monsters {
+         const ms = Math.min(delta, 100);
+         const position = player.physics.position;
+         const me = toTile(position.x, position.y + 16);
++        this.me = me;
+ 
+         this.updateNests(me, ms);
+         this.updatePatrols(me, ms);
+@@ -447,6 +467,7 @@ export class Monsters {
+             health: ARACHNID.health,
+             rest: 0,
+             cooldown: 0,
++            stun: 0,
+             side: Math.random() * Math.PI * 2,
+         };
+         this.place(bug);
+@@ -467,6 +488,8 @@ export class Monsters {
+ 
+         a.cooldown -= delta;
+         a.rest -= delta;
++        a.stun -= delta;
++        if (a.stun > 0) return;
+         // Stands still while calling
+         if (this.call?.caller === a) return;
+         const attacking =
+@@ -481,10 +504,8 @@ export class Monsters {
+                 a.sprite.once(Animations.Events.ANIMATION_COMPLETE, () =>
+                     a.sprite.play("arachnid-idle"),
+                 );
+-                EventBus.emit("monster-attack", {
+-                    type: "arachnid",
+-                    damage: ARACHNID.damage,
+-                });
++                // The bite lands part way through, so it can be escaped
++                this.scene.time.delayedCall(220, () => this.bite(a));
+             }
+             return;
+         }
+@@ -535,6 +556,59 @@ export class Monsters {
+         this.place(a);
+     }
+ 
++    private bite(a: Arachnid) {
++        if (!a.sprite.active || a.stun > 0) return;
++        const far = Math.hypot(this.me.x - a.x, this.me.y - a.y);
++        if (far > ARACHNID.reach + 0.4) return;
++        EventBus.emit("monster-attack", {
++            type: "arachnid",
++            damage: ARACHNID.damage,
++            x: a.sprite.x, // where it came from, on screen
++            y: a.sprite.y,
++        });
++    }
++
++    // Knocked back a little, and held for a moment
++    private flinch(a: Arachnid, dx: number, dy: number) {
++        a.stun = 110;
++        const to = toTile(a.sprite.x + dx * 7, a.sprite.y + dy * 7);
++        if (this.blocked(to.x, to.y)) return;
++        a.x = to.x;
++        a.y = to.y;
++        this.place(a);
++    }
++
++    // Spray out of the far side of a wound
++    private splat(x: number, y: number, dx: number, dy: number) {
++        for (let i = 0; i < 4; i++) {
++            const drop = this.scene.add
++                .circle(x, y, 2 + Math.random() * 2, 0x9be22d)
++                .setDepth(y + 40);
++            this.scene.tweens.add({
++                targets: drop,
++                x: x + dx * 30 + (Math.random() - 0.5) * 30,
++                y: y + dy * 30 + (Math.random() - 0.3) * 30,
++                alpha: 0,
++                duration: 220,
++                onComplete: () => drop.destroy(),
++            });
++        }
++    }
++
++    // What a dead one leaves on the ground for a while
++    private stain(x: number, y: number) {
++        const stain = this.scene.add
++            .ellipse(x, y - 4, 46, 22, 0x4f7d12, 0.6)
++            .setDepth(-450_000);
++        this.scene.tweens.add({
++            targets: stain,
++            alpha: 0,
++            delay: 6000,
++            duration: 2000,
++            onComplete: () => stain.destroy(),
++        });
++    }
++
+     // Water or a building
+     private blocked(x: number, y: number) {
+         const tx = Math.floor(x);
+diff --git a/src/game/game-objects/player/Physics.ts b/src/game/game-objects/player/Physics.ts
+index 016aaae..e7677a7 100644
+--- a/src/game/game-objects/player/Physics.ts
++++ b/src/game/game-objects/player/Physics.ts
+@@ -15,6 +15,7 @@ export class Physics {
+     collider: Collider;
+     speed = 150;
+     velocity = { x: 0, y: 0 };
++    push = { x: 0, y: 0 }; // knockback, in pixels a second
+     characterController: KinematicCharacterController;
+ 
+     constructor(world: World, x: number, y: number) {
+@@ -59,8 +60,11 @@ export class Physics {
+             x: input.horizontal,
+             y: input.vertical,
+         });
+-        this.velocity.x = direction.x * this.speed * dt;
+-        this.velocity.y = direction.y * this.speed * dt;
++        this.velocity.x = (direction.x * this.speed + this.push.x) * dt;
++        this.velocity.y = (direction.y * this.speed + this.push.y) * dt;
++        const fade = Math.exp(-12 * dt);
++        this.push.x *= fade;
++        this.push.y *= fade;
+         this.move();
+     }
+ }
